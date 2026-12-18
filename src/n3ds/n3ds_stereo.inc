@@ -431,6 +431,8 @@ static void N3DSStereo_setShown(bool shown) {
 
 // ---[ Split view ]---
 
+static bool N3DSStereo_isDependent(int32_t surfaceID);
+
 // Binds the current target in citro3d again and reapplies the blend (after drawing into another target).
 static void N3DSStereo_rebindCurrent(N3DSRenderer* renderer) {
     N3DSSurface* surface = N3DSRenderer_getSurface(renderer, renderer->currentTargetSurface);
