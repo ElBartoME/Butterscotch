@@ -282,9 +282,62 @@ static void N3DSStereo_endLiveCall(Renderer* base) {
     ((N3DSRenderer*) base)->stereoShiftX = 0.0f;
 }
 
+// ---[ Hidden views ]---
+//
+// A view drawn into a surface whose pixels nothing has read for a while (AM2R 1.5's view 0, drawn into the
+// application surface while the game shows its widescreen surface) is drawn for nothing. Its Draw events still run
+// (some of the game's logic lives in them), but their drawing into that surface is dropped. Drawing into other
+// surfaces from those events still happens. Once something reads the surface again, the view is drawn again from the
+// next frame on. cheats.ini skip_hidden_view=0 turns this off.
+#define N3DS_HIDDEN_VIEW_FRAMES 30u
+
+static struct {
+    bool enabled;
+    bool inView;
+    bool viewHidden;
+    int32_t viewTarget;
+    uint32_t dropped;     // this frame
+    uint32_t lastDropped; // the last frame's
+    uint32_t frame;
+} gHidden = { .enabled = true };
+
+static void N3DSStereo_noteRead(Renderer* base, int32_t surfaceID) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    N3DSSurface* surface = N3DSRenderer_getSurface(renderer, surfaceID);
+    if (surface != NULL) surface->lastReadFrame = renderer->frameSequence;
+}
+
+static bool N3DSStereo_dropDraw(Renderer* base, uint32_t flags) {
+    if (!gHidden.inView || !gHidden.viewHidden || (flags & N3DS_STEREO_CALL_COPY) != 0) return false;
+    if (((N3DSRenderer*) base)->currentTargetSurface != gHidden.viewTarget) return false;
+    gHidden.dropped++;
+    return true;
+}
+
+void N3DSRenderer_setSkipHiddenViews(bool on) {
+    gHidden.enabled = on;
+}
+
 static void N3DSStereo_beginView(Renderer* base) {
-    gStereo.viewTarget = ((N3DSRenderer*) base)->currentTargetSurface;
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    gStereo.viewTarget = renderer->currentTargetSurface;
     gStereo.viewSplitTried = false;
+    if (gHidden.frame != renderer->frameSequence) {
+        gHidden.frame = renderer->frameSequence;
+        gHidden.lastDropped = gHidden.dropped;
+        gHidden.dropped = 0;
+    }
+    gHidden.inView = true;
+    gHidden.viewTarget = renderer->currentTargetSurface;
+    gHidden.viewHidden = false;
+    N3DSSurface* surface = N3DSRenderer_getSurface(renderer, renderer->currentTargetSurface);
+    Runner* runner = base->runner;
+    bool autoDrawn = runner != NULL && runner->usingAppSurface && runner->appSurfaceAutoDraw &&
+        renderer->currentTargetSurface == runner->applicationSurfaceId;
+    if (gHidden.enabled && surface != NULL && !autoDrawn && !renderer->hostOnBottom &&
+        renderer->frameSequence - surface->lastReadFrame > N3DS_HIDDEN_VIEW_FRAMES) {
+        gHidden.viewHidden = true;
+    }
 }
 
 static bool N3DSStereo_replayTargetOk(Renderer* base, int32_t surfaceID) {
@@ -643,6 +696,7 @@ static void N3DSStereo_replayComposite(N3DSRenderer* renderer, N3DSStereoSplit* 
 }
 
 static void N3DSStereo_endView(Renderer* base) {
+    gHidden.inView = false;
     if (gStereo.activeSplit >= 0) N3DSStereo_endSplit((N3DSRenderer*) base, arrlenu(gStereo.records));
 }
 
@@ -652,11 +706,12 @@ static void N3DSStereo_endView(Renderer* base) {
 // view's near draws made before it started, and the calls recorded / drawn again for the right eye.
 void N3DSRenderer_stereoStatus(char* out, size_t size) {
     if (!gStereo.shownLastFrame || gStereo.lastSplitReason == NULL) {
-        snprintf(out, size, "3D off");
+        snprintf(out, size, "h%lu 3D off", (unsigned long) gHidden.lastDropped);
         return;
     }
-    snprintf(out, size, "3D %s b%lu  %lu/%lu", gStereo.lastSplitReason, (unsigned long) gStereo.lastViewDrawsBeforeSplit,
-        (unsigned long) gStereo.lastReplayedCalls, (unsigned long) gStereo.lastRecordedCalls);
+    snprintf(out, size, "h%lu 3D %s b%lu %lu/%lu", (unsigned long) gHidden.lastDropped, gStereo.lastSplitReason,
+        (unsigned long) gStereo.lastViewDrawsBeforeSplit, (unsigned long) gStereo.lastReplayedCalls,
+        (unsigned long) gStereo.lastRecordedCalls);
 }
 
 void N3DSRenderer_stereoSetSplit(bool on) {

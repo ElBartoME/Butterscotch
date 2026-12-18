@@ -332,6 +332,9 @@ typedef struct {
     // Last 3D frame, nothing drawn into this surface reached the screen (AM2R 1.5's application surface, which it draws
     // its view 0 into but shows its widescreen surface instead): no split view for it.
     bool stereoUnneeded;
+    // The frame (frameSequence) something last read this surface's pixels: a view drawn into a surface nobody reads
+    // is drawn for nothing (N3DSStereo_dropDraw).
+    uint32_t lastReadFrame;
 } N3DSSurface;
 
 typedef struct {
@@ -5486,6 +5489,7 @@ static int32_t N3DSRenderer_createSurface(Renderer* base, int32_t width, int32_t
     memset(surface, 0, sizeof(*surface));
     if (!N3DSRenderer_allocSurfaceTexture(renderer, surface, width, height)) return -1;
     surface->exists = true;
+    surface->lastReadFrame = renderer->frameSequence; // a new surface counts as read: it is likely to be soon
     static uint32_t createLogs = 0;
 #ifdef N3DS_FRAME_PROFILER
     createLogs = 0;

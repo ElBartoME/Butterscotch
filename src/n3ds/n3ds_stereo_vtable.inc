@@ -557,6 +557,7 @@ static void N3DSStereoRec_endGUI(Renderer* renderer) {
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSprite* a = (N3DSStereoArgs_drawSprite*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSprite, sizeof(N3DSStereoArgs_drawSprite));
         if (a != NULL) {
@@ -577,6 +578,7 @@ static void N3DSStereoRec_drawSprite(Renderer* renderer, int32_t tpagIndex, floa
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSpritePart(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSpritePart* a = (N3DSStereoArgs_drawSpritePart*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSpritePart, sizeof(N3DSStereoArgs_drawSpritePart));
         if (a != NULL) {
@@ -601,6 +603,7 @@ static void N3DSStereoRec_drawSpritePart(Renderer* renderer, int32_t tpagIndex, 
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSpritePartColor(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSpritePartColor* a = (N3DSStereoArgs_drawSpritePartColor*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSpritePartColor, sizeof(N3DSStereoArgs_drawSpritePartColor));
         if (a != NULL) {
@@ -628,6 +631,7 @@ static void N3DSStereoRec_drawSpritePartColor(Renderer* renderer, int32_t tpagIn
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSpritePos(Renderer* renderer, int32_t tpagIndex, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSpritePos* a = (N3DSStereoArgs_drawSpritePos*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSpritePos, sizeof(N3DSStereoArgs_drawSpritePos));
         if (a != NULL) {
@@ -648,6 +652,7 @@ static void N3DSStereoRec_drawSpritePos(Renderer* renderer, int32_t tpagIndex, f
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color, float alpha, bool outline) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawRectangle* a = (N3DSStereoArgs_drawRectangle*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawRectangle, sizeof(N3DSStereoArgs_drawRectangle));
         if (a != NULL) {
@@ -665,6 +670,7 @@ static void N3DSStereoRec_drawRectangle(Renderer* renderer, float x1, float y1, 
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawRectangleColor(Renderer* renderer, float x1, float y1, float x2, float y2, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha, bool outline) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawRectangleColor* a = (N3DSStereoArgs_drawRectangleColor*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawRectangleColor, sizeof(N3DSStereoArgs_drawRectangleColor));
         if (a != NULL) {
@@ -685,6 +691,7 @@ static void N3DSStereoRec_drawRectangleColor(Renderer* renderer, float x1, float
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawLine(Renderer* renderer, float x1, float y1, float x2, float y2, float width, uint32_t color, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawLine* a = (N3DSStereoArgs_drawLine*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawLine, sizeof(N3DSStereoArgs_drawLine));
         if (a != NULL) {
@@ -702,6 +709,7 @@ static void N3DSStereoRec_drawLine(Renderer* renderer, float x1, float y1, float
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawTriangle(Renderer *renderer, float x1, float y1, float x2, float y2, float x3, float y3, uint32_t color1, uint32_t color2, uint32_t color3, float alpha, bool outline) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawTriangle* a = (N3DSStereoArgs_drawTriangle*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawTriangle, sizeof(N3DSStereoArgs_drawTriangle));
         if (a != NULL) {
@@ -723,6 +731,7 @@ static void N3DSStereoRec_drawTriangle(Renderer *renderer, float x1, float y1, f
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawLineColor(Renderer* renderer, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawLineColor* a = (N3DSStereoArgs_drawLineColor*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawLineColor, sizeof(N3DSStereoArgs_drawLineColor));
         if (a != NULL) {
@@ -741,6 +750,7 @@ static void N3DSStereoRec_drawLineColor(Renderer* renderer, float x1, float y1, 
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawText(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, float lineSeparation) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawText* a = (N3DSStereoArgs_drawText*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawText, sizeof(N3DSStereoArgs_drawText));
         if (a != NULL) {
@@ -758,6 +768,7 @@ static void N3DSStereoRec_drawText(Renderer* renderer, const char* text, float x
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawTextColor(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawTextColor* a = (N3DSStereoArgs_drawTextColor*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawTextColor, sizeof(N3DSStereoArgs_drawTextColor));
         if (a != NULL) {
@@ -780,6 +791,7 @@ static void N3DSStereoRec_drawTextColor(Renderer* renderer, const char* text, fl
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawTextUI(Renderer* renderer, const char* text, float x, float y, float xscale, float yscale, float angleDeg, int32_t c1, int32_t c2, int32_t c3, int32_t c4, float alpha, float lineSeparation) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawTextUI* a = (N3DSStereoArgs_drawTextUI*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawTextUI, sizeof(N3DSStereoArgs_drawTextUI));
         if (a != NULL) {
@@ -802,6 +814,7 @@ static void N3DSStereoRec_drawTextUI(Renderer* renderer, const char* text, float
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_primitiveBegin(Renderer* renderer, int32_t primitiveType) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_primitiveBegin* a = (N3DSStereoArgs_primitiveBegin*) N3DSStereo_push(renderer, N3DS_STEREO_FN_primitiveBegin, sizeof(N3DSStereoArgs_primitiveBegin));
         if (a != NULL) {
@@ -813,6 +826,7 @@ static void N3DSStereoRec_primitiveBegin(Renderer* renderer, int32_t primitiveTy
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_primitiveBeginTexture(Renderer* renderer, int32_t primitiveType, int32_t texture) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_primitiveBeginTexture* a = (N3DSStereoArgs_primitiveBeginTexture*) N3DSStereo_push(renderer, N3DS_STEREO_FN_primitiveBeginTexture, sizeof(N3DSStereoArgs_primitiveBeginTexture));
         if (a != NULL) {
@@ -825,6 +839,7 @@ static void N3DSStereoRec_primitiveBeginTexture(Renderer* renderer, int32_t prim
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_primitiveEnd(Renderer* renderer) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_primitiveEnd* a = (N3DSStereoArgs_primitiveEnd*) N3DSStereo_push(renderer, N3DS_STEREO_FN_primitiveEnd, sizeof(N3DSStereoArgs_primitiveEnd));
         if (a != NULL) {
@@ -835,6 +850,7 @@ static void N3DSStereoRec_primitiveEnd(Renderer* renderer) {
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawVertex(Renderer* renderer, float x, float y, float z, uint32_t color, float alpha, float u, float v) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawVertex* a = (N3DSStereoArgs_drawVertex*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawVertex, sizeof(N3DSStereoArgs_drawVertex));
         if (a != NULL) {
@@ -852,6 +868,7 @@ static void N3DSStereoRec_drawVertex(Renderer* renderer, float x, float y, float
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawVertexBuffer(Renderer* renderer, VertexBuffer* buffer, int32_t primitive, int32_t texture, int32_t offset, int32_t count) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawVertexBuffer* a = (N3DSStereoArgs_drawVertexBuffer*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawVertexBuffer, sizeof(N3DSStereoArgs_drawVertexBuffer));
         if (a != NULL) {
@@ -877,6 +894,7 @@ static void N3DSStereoRec_flush(Renderer* renderer) {
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_clearScreen(Renderer* renderer, uint32_t color, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW | N3DS_STEREO_CALL_CLEAR)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_clearScreen* a = (N3DSStereoArgs_clearScreen*) N3DSStereo_push(renderer, N3DS_STEREO_FN_clearScreen, sizeof(N3DSStereoArgs_clearScreen));
         if (a != NULL) {
@@ -887,6 +905,10 @@ static void N3DSStereoRec_clearScreen(Renderer* renderer, uint32_t color, float 
     N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW | N3DS_STEREO_CALL_CLEAR, -1);
     gStereoReal->clearScreen(renderer, color, alpha);
     N3DSStereo_endLiveCall(renderer);
+}
+static int32_t N3DSStereoRec_createSpriteFromSurface(Renderer* renderer, int32_t surfaceID, int32_t x, int32_t y, int32_t w, int32_t h, bool removeback, bool smooth, int32_t xorig, int32_t yorig) {
+    N3DSStereo_noteRead(renderer, surfaceID);
+    return gStereoReal->createSpriteFromSurface(renderer, surfaceID, x, y, w, h, removeback, smooth, xorig, yorig);
 }
 static void N3DSStereoRec_gpuSetBlendMode(Renderer* renderer, int32_t mode) {
     if (N3DSStereo_isRecording()) {
@@ -984,6 +1006,7 @@ static void N3DSStereoRec_gpuSetFog(Renderer* renderer, bool enable, uint32_t co
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawTile(Renderer* renderer, RoomTile* tile, float offsetX, float offsetY) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawTile* a = (N3DSStereoArgs_drawTile*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawTile, sizeof(N3DSStereoArgs_drawTile));
         if (a != NULL) {
@@ -997,6 +1020,7 @@ static void N3DSStereoRec_drawTile(Renderer* renderer, RoomTile* tile, float off
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSpriteTiled(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale, float yscale, bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSpriteTiled* a = (N3DSStereoArgs_drawSpriteTiled*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSpriteTiled, sizeof(N3DSStereoArgs_drawSpriteTiled));
         if (a != NULL) {
@@ -1033,6 +1057,8 @@ static bool N3DSStereoRec_setRenderTarget(Renderer* renderer, int32_t surfaceID,
     return result;
 }
 static void N3DSStereoRec_drawSurface(Renderer* renderer, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
+    N3DSStereo_noteRead(renderer, surfaceID);
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSurface* a = (N3DSStereoArgs_drawSurface*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSurface, sizeof(N3DSStereoArgs_drawSurface));
         if (a != NULL) {
@@ -1055,6 +1081,8 @@ static void N3DSStereoRec_drawSurface(Renderer* renderer, int32_t surfaceID, int
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSurfaceColor(Renderer* renderer, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {
+    N3DSStereo_noteRead(renderer, surfaceID);
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSurfaceColor* a = (N3DSStereoArgs_drawSurfaceColor*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSurfaceColor, sizeof(N3DSStereoArgs_drawSurfaceColor));
         if (a != NULL) {
@@ -1080,6 +1108,8 @@ static void N3DSStereoRec_drawSurfaceColor(Renderer* renderer, int32_t surfaceID
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_drawSurfaceTiled(Renderer* renderer, int32_t surfaceID, float x, float y, float xscale, float yscale, float roomW, float roomH, uint32_t color, float alpha) {
+    N3DSStereo_noteRead(renderer, surfaceID);
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawSurfaceTiled* a = (N3DSStereoArgs_drawSurfaceTiled*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawSurfaceTiled, sizeof(N3DSStereoArgs_drawSurfaceTiled));
         if (a != NULL) {
@@ -1099,6 +1129,8 @@ static void N3DSStereoRec_drawSurfaceTiled(Renderer* renderer, int32_t surfaceID
     N3DSStereo_endLiveCall(renderer);
 }
 static void N3DSStereoRec_surfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY, int32_t srcSurfaceID, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, bool part) {
+    N3DSStereo_noteRead(renderer, srcSurfaceID);
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW | N3DS_STEREO_CALL_COPY)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_surfaceCopy* a = (N3DSStereoArgs_surfaceCopy*) N3DSStereo_push(renderer, N3DS_STEREO_FN_surfaceCopy, sizeof(N3DSStereoArgs_surfaceCopy));
         if (a != NULL) {
@@ -1117,6 +1149,10 @@ static void N3DSStereoRec_surfaceCopy(Renderer* renderer, int32_t destSurfaceID,
     gStereoReal->surfaceCopy(renderer, destSurfaceID, destX, destY, srcSurfaceID, srcX, srcY, srcW, srcH, part);
     N3DSStereo_endLiveCall(renderer);
 }
+static bool N3DSStereoRec_surfaceGetPixels(Renderer* renderer, int32_t surfaceID, uint8_t* outRGBA) {
+    N3DSStereo_noteRead(renderer, surfaceID);
+    return gStereoReal->surfaceGetPixels(renderer, surfaceID, outRGBA);
+}
 static bool N3DSStereoRec_surfaceSetPixels(Renderer* renderer, int32_t surfaceID, const uint8_t* rgba) {
     N3DSStereo_invalidateSurface(renderer, surfaceID);
     return gStereoReal->surfaceSetPixels(renderer, surfaceID, rgba);
@@ -1126,6 +1162,7 @@ static void N3DSStereoRec_surfaceUploadPixels(Renderer* renderer, int32_t surfac
     gStereoReal->surfaceUploadPixels(renderer, surfaceID, w, h, rgba);
 }
 static void N3DSStereoRec_drawTiledPart(Renderer* renderer, int32_t tpagIndex, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, float dstX, float dstY, float dstW, float dstH, uint32_t color, float alpha) {
+    if (N3DSStereo_dropDraw(renderer, N3DS_STEREO_CALL_DRAW)) return; // into a view nothing shows
     if (N3DSStereo_isRecording()) {
         N3DSStereoArgs_drawTiledPart* a = (N3DSStereoArgs_drawTiledPart*) N3DSStereo_push(renderer, N3DS_STEREO_FN_drawTiledPart, sizeof(N3DSStereoArgs_drawTiledPart));
         if (a != NULL) {
@@ -1198,6 +1235,10 @@ static void N3DSStereoRec_shaderSetUniformI(Renderer* renderer, int32_t handle, 
     N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->shaderSetUniformI(renderer, handle, count, value1, value2, value3, value4);
     N3DSStereo_endLiveCall(renderer);
+}
+static uint32_t N3DSStereoRec_surfaceGetTexture(Renderer* renderer, int32_t surfaceID) {
+    N3DSStereo_noteRead(renderer, surfaceID);
+    return gStereoReal->surfaceGetTexture(renderer, surfaceID);
 }
 static void N3DSStereoRec_textureSetStage(Renderer* renderer, int32_t slot, uint32_t texID) {
     if (N3DSStereo_isRecording()) {
@@ -1710,6 +1751,7 @@ static void N3DSStereo_install(RendererVtable* rec, const RendererVtable* real) 
     if (real->drawVertexBuffer != NULL) rec->drawVertexBuffer = N3DSStereoRec_drawVertexBuffer;
     if (real->flush != NULL) rec->flush = N3DSStereoRec_flush;
     if (real->clearScreen != NULL) rec->clearScreen = N3DSStereoRec_clearScreen;
+    if (real->createSpriteFromSurface != NULL) rec->createSpriteFromSurface = N3DSStereoRec_createSpriteFromSurface;
     if (real->gpuSetBlendMode != NULL) rec->gpuSetBlendMode = N3DSStereoRec_gpuSetBlendMode;
     if (real->gpuSetBlendModeExt != NULL) rec->gpuSetBlendModeExt = N3DSStereoRec_gpuSetBlendModeExt;
     if (real->gpuSetBlendEnable != NULL) rec->gpuSetBlendEnable = N3DSStereoRec_gpuSetBlendEnable;
@@ -1725,6 +1767,7 @@ static void N3DSStereo_install(RendererVtable* rec, const RendererVtable* real) 
     if (real->drawSurfaceColor != NULL) rec->drawSurfaceColor = N3DSStereoRec_drawSurfaceColor;
     if (real->drawSurfaceTiled != NULL) rec->drawSurfaceTiled = N3DSStereoRec_drawSurfaceTiled;
     if (real->surfaceCopy != NULL) rec->surfaceCopy = N3DSStereoRec_surfaceCopy;
+    if (real->surfaceGetPixels != NULL) rec->surfaceGetPixels = N3DSStereoRec_surfaceGetPixels;
     if (real->surfaceSetPixels != NULL) rec->surfaceSetPixels = N3DSStereoRec_surfaceSetPixels;
     if (real->surfaceUploadPixels != NULL) rec->surfaceUploadPixels = N3DSStereoRec_surfaceUploadPixels;
     if (real->drawTiledPart != NULL) rec->drawTiledPart = N3DSStereoRec_drawTiledPart;
@@ -1732,6 +1775,7 @@ static void N3DSStereo_install(RendererVtable* rec, const RendererVtable* real) 
     if (real->gpuResetShader != NULL) rec->gpuResetShader = N3DSStereoRec_gpuResetShader;
     if (real->shaderSetUniformF != NULL) rec->shaderSetUniformF = N3DSStereoRec_shaderSetUniformF;
     if (real->shaderSetUniformI != NULL) rec->shaderSetUniformI = N3DSStereoRec_shaderSetUniformI;
+    if (real->surfaceGetTexture != NULL) rec->surfaceGetTexture = N3DSStereoRec_surfaceGetTexture;
     if (real->textureSetStage != NULL) rec->textureSetStage = N3DSStereoRec_textureSetStage;
     if (real->setMatrix != NULL) rec->setMatrix = N3DSStereoRec_setMatrix;
 }

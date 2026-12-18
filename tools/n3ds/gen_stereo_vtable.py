@@ -21,6 +21,8 @@ PASS = {
 }
 # Pass-through entries that change a surface's pixels from the CPU: its right-eye copy is out of date.
 INVALIDATE = {"surfaceSetPixels", "surfaceUploadPixels"}
+# Pass-through entries that read a surface's pixels (for the hidden-view check, N3DSStereo_noteRead).
+READS = {"surfaceGetPixels", "createSpriteFromSurface", "surfaceGetTexture"}
 # Recorded entries that draw into the bound target (skipped on replay while the target is a surface that is gone).
 DRAWS_PREFIX = ("draw", "clearScreen", "primitive")
 SCALARS = {"int32_t", "uint32_t", "float", "bool", "uint8_t"}
@@ -55,12 +57,16 @@ for ret, name, params in entries:
     sig = ", ".join(plist) or "void"
     call = "gStereoReal->%s(%s)" % (name, ", ".join(names))
     if name in PASS:
-        if name in INVALIDATE:
+        if name in INVALIDATE or name in READS:
             wrappers.append("static %s N3DSStereoRec_%s(%s) {" % (ret, name, sig))
-            wrappers.append("    N3DSStereo_invalidateSurface(%s, %s);" % (names[0], names[1]))
+            if name in INVALIDATE:
+                wrappers.append("    N3DSStereo_invalidateSurface(%s, %s);" % (names[0], names[1]))
+            else:
+                wrappers.append("    N3DSStereo_noteRead(%s, %s);" % (names[0], names[1]))
             wrappers.append("    %s%s;" % ("" if ret == "void" else "return ", call))
             wrappers.append("}")
-            installs.append("    if (real->%s != NULL) rec->%s = N3DSStereoRec_%s;" % (name, name, name))
+            installs.append("    if (real->%s != NULL) rec->%s = N3DSStereo_%s_wrapper;" % (name, name, name) if False else
+                            "    if (real->%s != NULL) rec->%s = N3DSStereoRec_%s;" % (name, name, name))
         continue
     fn = "N3DS_STEREO_FN_" + name
     enum.append(fn)
@@ -98,15 +104,6 @@ for ret, name, params in entries:
         fields.append("    uint8_t unused;")
     structs.append("typedef struct {\n%s\n} N3DSStereoArgs_%s;" % ("\n".join(fields), name))
     rend = names[0]
-    wrappers.append("static %s N3DSStereoRec_%s(%s) {" % (ret, name, sig))
-    wrappers.append("    if (N3DSStereo_isRecording()) {")
-    wrappers.append("        N3DSStereoArgs_%s* a = (N3DSStereoArgs_%s*) N3DSStereo_push(%s, %s, sizeof(N3DSStereoArgs_%s));" % (name, name, rend, fn, name))
-    wrappers.append("        if (a != NULL) {")
-    wrappers.extend("    " + s for s in store)
-    wrappers.append("        }")
-    wrappers.append("    }")
-    sampled_arg = {"drawSurface": "surfaceID", "drawSurfaceColor": "surfaceID", "drawSurfaceTiled": "surfaceID",
-                   "surfaceCopy": "srcSurfaceID"}.get(name)
     flags = []
     if name.startswith(DRAWS_PREFIX) or name == "surfaceCopy":
         flags.append("N3DS_STEREO_CALL_DRAW")
@@ -114,7 +111,21 @@ for ret, name, params in entries:
         flags.append("N3DS_STEREO_CALL_CLEAR")
     if name == "surfaceCopy":
         flags.append("N3DS_STEREO_CALL_COPY")
-    wrappers.append("    N3DSStereo_beginLiveCall(%s, %s, %s);" % (rend, " | ".join(flags) if flags else "0", sampled_arg if sampled_arg else "-1"))
+    flag_expr = " | ".join(flags) if flags else "0"
+    sampled_arg = {"drawSurface": "surfaceID", "drawSurfaceColor": "surfaceID", "drawSurfaceTiled": "surfaceID",
+                   "surfaceCopy": "srcSurfaceID"}.get(name)
+    wrappers.append("static %s N3DSStereoRec_%s(%s) {" % (ret, name, sig))
+    if sampled_arg:
+        wrappers.append("    N3DSStereo_noteRead(%s, %s);" % (rend, sampled_arg))
+    if flags and ret == "void":
+        wrappers.append("    if (N3DSStereo_dropDraw(%s, %s)) return; // into a view nothing shows" % (rend, flag_expr))
+    wrappers.append("    if (N3DSStereo_isRecording()) {")
+    wrappers.append("        N3DSStereoArgs_%s* a = (N3DSStereoArgs_%s*) N3DSStereo_push(%s, %s, sizeof(N3DSStereoArgs_%s));" % (name, name, rend, fn, name))
+    wrappers.append("        if (a != NULL) {")
+    wrappers.extend("    " + s for s in store)
+    wrappers.append("        }")
+    wrappers.append("    }")
+    wrappers.append("    N3DSStereo_beginLiveCall(%s, %s, %s);" % (rend, flag_expr, sampled_arg if sampled_arg else "-1"))
     if ret == "void":
         wrappers.append("    %s;" % call)
         wrappers.append("    N3DSStereo_endLiveCall(%s);" % rend)

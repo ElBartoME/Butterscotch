@@ -156,6 +156,15 @@ into the desktop's `--goto-room <frame>:<room>`.
   the newest Codeberg release's `am2r.cia` when it was built (`AM2R_CIA_URL` overrides), so a saved page keeps
   pointing at a CIA that reads the SD data it makes.
 
+## Hidden views
+
+A view drawn into a surface whose pixels nothing has read for 30 frames is not drawn: its Draw events still run (game
+logic lives in some), but their drawing into that surface is dropped (`N3DSStereo_dropDraw`; reads are noted by the
+vtable wrappers in `n3ds_stereo_vtable.inc`). AM2R 1.5 draws its room twice, view 0 into the application surface (not
+shown: `application_surface_draw_enable(0)`) and view 1 into its widescreen surface; view 0's drawing is now skipped.
+A surface that is read again is drawn from the next frame on. `cheats.ini`: `skip_hidden_view=0` turns it off. The
+debug monitor's `h` count is the drawing calls dropped in the last frame.
+
 ## Stereoscopic 3D
 
 Options -> Display -> 3D (on by default; the slider decides): far layers behind the screen. Drawables at depth 1000 or
