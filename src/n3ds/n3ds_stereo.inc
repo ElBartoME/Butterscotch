@@ -115,6 +115,8 @@ static struct {
     size_t splitEnd;
     C3D_Tex fgTexture; // the fg layer while not in use; the view's own texture while it is
     C3D_RenderTarget* fgTarget;
+    C3D_RenderTarget* splitLayerTarget; // the fg layer's target, while it stands in for the view's
+    bool splitEnabled; // cheats.ini stereo_split
 } gStereo = {
     .enabled = false,
     .farDepth = 1000,
@@ -123,6 +125,7 @@ static struct {
     .viewTarget = INT32_MIN,
     .splitSurface = -1,
     .splitAllowed = true,
+    .splitEnabled = true,
 };
 
 static void N3DSStereo_captureState(const N3DSRenderer* renderer, N3DSStereoState* state) {
@@ -538,7 +541,7 @@ static void N3DSStereo_endSplit(N3DSRenderer* renderer, size_t end) {
     gStereo.splitDone = true;
     gStereo.splitEnd = end;
     N3DSSurface* view = N3DSRenderer_getSurface(renderer, gStereo.splitSurface);
-    if (view == NULL || view->target != gStereo.fgTarget) {
+    if (view == NULL || view->target != gStereo.splitLayerTarget) {
         // The view surface went away (or was remade) meanwhile: nothing to lay down. Its old texture (held here) goes.
         N3DSDeferredSurfaceFree pending = { .target = gStereo.fgTarget, .texture = gStereo.fgTexture, .frame = renderer->frameSequence };
         if (pending.target != NULL || pending.texture.data != NULL) arrput(renderer->deferredSurfaceFrees, pending);
@@ -565,7 +568,7 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
         if (end) N3DSStereo_endSplit(renderer, gStereo.lastRecordOffset);
         return;
     }
-    if (gStereo.splitDone || !gStereo.splitAllowed || (flags & N3DS_STEREO_CALL_DRAW) == 0 ||
+    if (gStereo.splitDone || !gStereo.splitAllowed || !gStereo.splitEnabled || (flags & N3DS_STEREO_CALL_DRAW) == 0 ||
         (flags & (N3DS_STEREO_CALL_CLEAR | N3DS_STEREO_CALL_COPY)) != 0) {
         return;
     }
@@ -581,6 +584,7 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
     }
     N3DSRenderer_flushC2DQueue(renderer);
     N3DSStereo_swapFg(view);
+    gStereo.splitLayerTarget = view->target;
     C3D_RenderTargetClear(view->target, C3D_CLEAR_ALL, 0, 0);
     gStereo.splitSurface = gStereo.viewTarget;
     gStereo.splitStart = gStereo.lastRecordOffset;
@@ -603,6 +607,10 @@ static void N3DSStereo_endView(Renderer* base) {
 }
 
 #include "n3ds_stereo_vtable.inc"
+
+void N3DSRenderer_stereoSetSplit(bool on) {
+    gStereo.splitEnabled = on;
+}
 
 void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift) {
     gStereo.enabled = enabled;

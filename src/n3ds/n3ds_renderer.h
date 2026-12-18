@@ -63,6 +63,7 @@ void N3DSRenderer_collectGarbage(Renderer* renderer, bool all);
 void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift);
 bool N3DSRenderer_stereoEnabled(void);
 void N3DSRenderer_stereoSetEnabled(bool enabled);
+void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
 void N3DSRenderer_stereoPrepare(Renderer* renderer, bool gameOnTop);
 bool N3DSRenderer_stereoFinish(Renderer* renderer);
 void N3DSRenderer_logDiag(Renderer* renderer);
