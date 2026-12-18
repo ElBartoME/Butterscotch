@@ -105,7 +105,16 @@ for ret, name, params in entries:
     wrappers.extend("    " + s for s in store)
     wrappers.append("        }")
     wrappers.append("    }")
-    wrappers.append("    N3DSStereo_beginLiveCall(%s);" % rend)
+    sampled_arg = {"drawSurface": "surfaceID", "drawSurfaceColor": "surfaceID", "drawSurfaceTiled": "surfaceID",
+                   "surfaceCopy": "srcSurfaceID"}.get(name)
+    flags = []
+    if name.startswith(DRAWS_PREFIX) or name == "surfaceCopy":
+        flags.append("N3DS_STEREO_CALL_DRAW")
+    if name == "clearScreen":
+        flags.append("N3DS_STEREO_CALL_CLEAR")
+    if name == "surfaceCopy":
+        flags.append("N3DS_STEREO_CALL_COPY")
+    wrappers.append("    N3DSStereo_beginLiveCall(%s, %s, %s);" % (rend, " | ".join(flags) if flags else "0", sampled_arg if sampled_arg else "-1"))
     if ret == "void":
         wrappers.append("    %s;" % call)
         wrappers.append("    N3DSStereo_endLiveCall(%s);" % rend)
@@ -176,6 +185,19 @@ for ret, name, params in entries:
 out.append("        default:")
 out.append("            (void) args;")
 out.append("            (void) dest;")
+out.append("            return false;")
+out.append("    }")
+out.append("}")
+out.append("")
+out.append("static bool N3DSStereo_isDraw(uint16_t fn) {")
+out.append("    switch (fn) {")
+for ret, name, params in entries:
+    if name in PASS:
+        continue
+    if name.startswith(DRAWS_PREFIX) or name == "surfaceCopy":
+        out.append("        case N3DS_STEREO_FN_%s:" % name)
+out.append("            return true;")
+out.append("        default:")
 out.append("            return false;")
 out.append("    }")
 out.append("}")

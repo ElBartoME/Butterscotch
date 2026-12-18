@@ -270,6 +270,7 @@ struct Renderer {
     bool stereoDepthValid;
     int32_t stereoDepth;
     void (*stereoBeginView)(Renderer* renderer);
+    void (*stereoEndView)(Renderer* renderer); // when set, called as a view's drawing ends
 };
 
 // ===[ Shared Helpers (platform-agnostic) ]===

@@ -17,11 +17,22 @@
 //     (stereoShiftX, added where room coordinates become target pixels).
 // So the GPU draws the top screen twice; the CPU only replays renderer calls (no game code).
 //
+// Split view: most of a view's drawing is near (the terrain, Samus, enemies), and the near part is the same for both
+// eyes. So once the view's far layers are drawn, the near drawables go into a separate transparent layer (the fg
+// layer: the view surface's texture is swapped for it), kept premultiplied (the blend's alpha factors are adjusted),
+// and laid over the view surface when the view ends. The right eye then draws only the far layers and lays the same fg
+// layer over them. This holds for blending that only adds to or fades what is below (normal, additive); anything else
+// drawn into the view in the near part (subtractive light, a clear, the view read back) ends the split there: what
+// was drawn so far is laid down, and the rest of the view is drawn into it directly for both eyes.
+//
 // 3D is off (and costs nothing) with the option off, the slider down, on the pause screen (the game's picture is on the
 // bottom screen) and in any frame where a right-eye copy could not be made (VRAM); right-eye copies are given back
 // after a couple of seconds without 3D.
 
 #define N3DS_STEREO_RECORD_ALIGN 8u
+#define N3DS_STEREO_CALL_DRAW 1u
+#define N3DS_STEREO_CALL_CLEAR 2u
+#define N3DS_STEREO_CALL_COPY 4u
 #define N3DS_STEREO_VRAM_MARGIN (512u * 1024u) // VRAM left for the game's own surfaces after a right-eye copy
 #define N3DS_STEREO_IDLE_RELEASE_FRAMES 120u
 
@@ -93,12 +104,25 @@ static struct {
     bool shownLastFrame;
     uint32_t loggedFailures;
     uint8_t* eyeDependent; // stb_ds array, per surface id: this frame, the right eye's pixels differ from the left's
+    // Split view (one per frame): the view surface, whether its near part is being drawn into the fg layer now, and
+    // the records drawn into the fg layer ([splitStart, splitEnd), byte offsets into records).
+    size_t lastRecordOffset;
+    int32_t splitSurface;
+    bool splitActive;
+    bool splitDone;
+    bool splitAllowed;
+    size_t splitStart;
+    size_t splitEnd;
+    C3D_Tex fgTexture; // the fg layer while not in use; the view's own texture while it is
+    C3D_RenderTarget* fgTarget;
 } gStereo = {
     .enabled = false,
     .farDepth = 1000,
     .midDepth = 50,
     .maxShift = 5.0f,
     .viewTarget = INT32_MIN,
+    .splitSurface = -1,
+    .splitAllowed = true,
 };
 
 static void N3DSStereo_captureState(const N3DSRenderer* renderer, N3DSStereoState* state) {
@@ -197,6 +221,7 @@ static void* N3DSStereo_push(Renderer* base, uint16_t fn, size_t argsSize) {
         count++;
     }
     size_t at = arrlenu(gStereo.records);
+    gStereo.lastRecordOffset = at;
     arrsetlen(gStereo.records, at + size);
     N3DSStereoRecordHeader* header = (N3DSStereoRecordHeader*) (gStereo.records + at);
     memset(header, 0, size);
@@ -221,10 +246,13 @@ static const char* N3DSStereo_string(uint32_t at) {
     return gStereo.strings + at;
 }
 
-// The live (left-eye) call: far layers move left.
-static void N3DSStereo_beginLiveCall(Renderer* base) {
+// The live (left-eye) call: far layers move left; the split view starts or ends (see above).
+static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled);
+
+static void N3DSStereo_beginLiveCall(Renderer* base, uint32_t flags, int32_t sampled) {
     if (!N3DSStereo_isRecording()) return;
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+    N3DSStereo_splitBeforeCall(renderer, flags, sampled);
     float factor = N3DSStereo_factor(renderer);
     if (factor > 0.0f) renderer->stereoShiftX = -floorf(gStereo.shift * factor + 0.5f);
 }
@@ -388,6 +416,10 @@ static void N3DSStereo_frameOpened(void) {
     arrsetlen(gStereo.snapshots, 0);
     gStereo.failed = false;
     gStereo.viewTarget = INT32_MIN;
+    gStereo.splitActive = false;
+    gStereo.splitDone = false;
+    gStereo.splitAllowed = true;
+    gStereo.splitSurface = -1;
     gStereo.recording = renderer != NULL && gStereo.wanted && renderer->topTargetRight != NULL;
     if (gStereo.recording) N3DSStereo_captureState(renderer, &gStereo.startState);
 }
@@ -395,6 +427,177 @@ static void N3DSStereo_frameOpened(void) {
 static void N3DSStereo_setShown(bool shown) {
     if (shown != gStereo.shownLastFrame) gfxSet3D(shown);
     gStereo.shownLastFrame = shown;
+}
+
+// ---[ Split view ]---
+
+// Binds the current target in citro3d again and reapplies the blend (after drawing into another target).
+static void N3DSStereo_rebindCurrent(N3DSRenderer* renderer) {
+    N3DSSurface* surface = N3DSRenderer_getSurface(renderer, renderer->currentTargetSurface);
+    if (surface != NULL && surface->target != NULL) {
+        C2D_SceneBegin(surface->target);
+        renderer->activeSceneTarget = N3DS_SCENE_TARGET_SURFACE;
+    } else {
+        N3DSRenderer_sceneBeginTarget(renderer, renderer->hostOnBottom ? N3DS_SCENE_TARGET_BOTTOM : N3DS_SCENE_TARGET_TOP, true);
+    }
+    renderer->appliedBlendKey = 0;
+    renderer->lastDrawTexture = NULL;
+    N3DSRenderer_applyBlendState(renderer);
+    N3DSRenderer_applyAlphaState(renderer);
+}
+
+// The blend now draws into a premultiplied layer correctly: what it does to the colour below is a fixed fade (by the
+// source's alpha) or nothing, plus something that doesn't depend on what is below.
+static bool N3DSStereo_splitBlendOk(const N3DSRenderer* renderer) {
+    if (!renderer->blendEnabled) return false;
+    switch (renderer->blendEquation) {
+        case bm_subtract:
+        case bm_reverse_subtract:
+        case bm_min:
+        case bm_max:
+            return false;
+        default:
+            break;
+    }
+    GPU_BLENDFACTOR src = N3DSRenderer_blendFactor(renderer->blendSrcFactor, GPU_SRC_ALPHA);
+    GPU_BLENDFACTOR dst = N3DSRenderer_blendFactor(renderer->blendDstFactor, GPU_ONE_MINUS_SRC_ALPHA);
+    if (dst != GPU_ONE_MINUS_SRC_ALPHA && dst != GPU_ONE) return false;
+    return src == GPU_ZERO || src == GPU_ONE || src == GPU_SRC_ALPHA || src == GPU_SRC_COLOR ||
+        src == GPU_ONE_MINUS_SRC_ALPHA || src == GPU_ONE_MINUS_SRC_COLOR;
+}
+
+// Drawing into the fg layer: its alpha is the coverage (1 - how much of what is below shows through).
+static void N3DSStereo_adjustSplitAlpha(const N3DSRenderer* renderer, GPU_BLENDFACTOR dst, GPU_BLENDFACTOR* srcA, GPU_BLENDFACTOR* dstA) {
+    if (!gStereo.splitActive || renderer->currentTargetSurface != gStereo.splitSurface) return;
+    if (dst == GPU_ONE) {
+        *srcA = GPU_ZERO;
+        *dstA = GPU_ONE;
+    } else {
+        *srcA = GPU_ONE;
+        *dstA = GPU_ONE_MINUS_SRC_ALPHA;
+    }
+}
+
+// Lays the fg layer (premultiplied) over a target of the same size.
+static void N3DSStereo_composite(N3DSRenderer* renderer, C3D_RenderTarget* dest) {
+    N3DSRenderer_flushC2DQueue(renderer);
+    Tex3DS_SubTexture sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.width = gStereo.fgTexture.width;
+    sub.height = gStereo.fgTexture.height;
+    sub.left = 0.0f;
+    sub.top = 1.0f;
+    sub.right = 1.0f;
+    sub.bottom = 0.0f;
+    C2D_Image image = { .tex = &gStereo.fgTexture, .subtex = &sub };
+    C2D_SceneBegin(dest);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+    C3D_TexSetFilter(&gStereo.fgTexture, GPU_NEAREST, GPU_NEAREST);
+    C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
+    C2D_Flush();
+}
+
+static void N3DSStereo_swapFg(N3DSSurface* surface) {
+    C3D_Tex tex = surface->texture;
+    surface->texture = gStereo.fgTexture;
+    gStereo.fgTexture = tex;
+    C3D_RenderTarget* target = surface->target;
+    surface->target = gStereo.fgTarget;
+    gStereo.fgTarget = target;
+    surface->image.tex = &surface->texture;
+}
+
+// The fg layer, the size and format of the view's texture.
+static bool N3DSStereo_ensureFg(N3DSRenderer* renderer, const C3D_Tex* like) {
+    if (gStereo.fgTarget != NULL && gStereo.fgTexture.width == like->width && gStereo.fgTexture.height == like->height &&
+        gStereo.fgTexture.fmt == like->fmt) {
+        return true;
+    }
+    if (gStereo.fgTarget != NULL || gStereo.fgTexture.data != NULL) {
+        N3DSDeferredSurfaceFree pending = { .target = gStereo.fgTarget, .texture = gStereo.fgTexture, .frame = renderer->frameSequence };
+        arrput(renderer->deferredSurfaceFrees, pending);
+        gStereo.fgTarget = NULL;
+        memset(&gStereo.fgTexture, 0, sizeof(gStereo.fgTexture));
+    }
+    N3DSSurface tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.texture = *like; // only for the size and format
+    if (!N3DSStereo_allocRight(renderer, &tmp)) return false;
+    gStereo.fgTexture = tmp.rightTexture;
+    gStereo.fgTarget = tmp.rightTarget;
+    return true;
+}
+
+static void N3DSStereo_endSplit(N3DSRenderer* renderer, size_t end) {
+    if (!gStereo.splitActive) return;
+    N3DSRenderer_flushC2DQueue(renderer);
+    gStereo.splitActive = false;
+    gStereo.splitDone = true;
+    gStereo.splitEnd = end;
+    N3DSSurface* view = N3DSRenderer_getSurface(renderer, gStereo.splitSurface);
+    if (view == NULL || view->target != gStereo.fgTarget) {
+        // The view surface went away (or was remade) meanwhile: nothing to lay down. Its old texture (held here) goes.
+        N3DSDeferredSurfaceFree pending = { .target = gStereo.fgTarget, .texture = gStereo.fgTexture, .frame = renderer->frameSequence };
+        if (pending.target != NULL || pending.texture.data != NULL) arrput(renderer->deferredSurfaceFrees, pending);
+        gStereo.fgTarget = NULL;
+        memset(&gStereo.fgTexture, 0, sizeof(gStereo.fgTexture));
+        gStereo.splitDone = false;
+        gStereo.splitAllowed = false;
+        gStereo.failed = true;
+        N3DSStereo_rebindCurrent(renderer);
+        return;
+    }
+    N3DSStereo_swapFg(view);
+    N3DSStereo_composite(renderer, view->target);
+    N3DSStereo_rebindCurrent(renderer);
+}
+
+static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled) {
+    if (gStereo.splitActive) {
+        bool intoView = (flags & N3DS_STEREO_CALL_DRAW) != 0 && renderer->currentTargetSurface == gStereo.splitSurface;
+        bool end = (flags & N3DS_STEREO_CALL_COPY) != 0 || sampled == gStereo.splitSurface ||
+            (intoView && ((flags & N3DS_STEREO_CALL_CLEAR) != 0 || N3DSStereo_factor(renderer) > 0.0f ||
+                !N3DSStereo_splitBlendOk(renderer)));
+        // This call was recorded already (lastRecordOffset): it comes after the fg layer is laid down.
+        if (end) N3DSStereo_endSplit(renderer, gStereo.lastRecordOffset);
+        return;
+    }
+    if (gStereo.splitDone || !gStereo.splitAllowed || (flags & N3DS_STEREO_CALL_DRAW) == 0 ||
+        (flags & (N3DS_STEREO_CALL_CLEAR | N3DS_STEREO_CALL_COPY)) != 0) {
+        return;
+    }
+    if (renderer->currentTargetSurface != gStereo.viewTarget || !renderer->base.stereoDepthValid ||
+        N3DSStereo_factor(renderer) > 0.0f || sampled == gStereo.viewTarget || !N3DSStereo_splitBlendOk(renderer)) {
+        return;
+    }
+    N3DSSurface* view = N3DSRenderer_getSurface(renderer, gStereo.viewTarget);
+    if (view == NULL || view->target == NULL || view->needsClear) return;
+    if (!N3DSStereo_ensureFg(renderer, &view->texture)) {
+        gStereo.splitAllowed = false;
+        return;
+    }
+    N3DSRenderer_flushC2DQueue(renderer);
+    N3DSStereo_swapFg(view);
+    C3D_RenderTargetClear(view->target, C3D_CLEAR_ALL, 0, 0);
+    gStereo.splitSurface = gStereo.viewTarget;
+    gStereo.splitStart = gStereo.lastRecordOffset;
+    gStereo.splitActive = true;
+    N3DSStereo_rebindCurrent(renderer); // the fg layer bound, the blend with its alpha factors
+}
+
+// The right eye's view surface gets the fg layer at the point the left eye's did.
+static void N3DSStereo_replayComposite(N3DSRenderer* renderer) {
+    // A view with nothing far in it is the same for both eyes: the left eye's (fg layer included) is read as it is.
+    if (!N3DSStereo_isDependent(gStereo.splitSurface)) return;
+    N3DSSurface* view = N3DSRenderer_getSurface(renderer, gStereo.splitSurface);
+    if (view == NULL || view->target == NULL || gStereo.fgTarget == NULL) return;
+    N3DSStereo_composite(renderer, view->target);
+    N3DSStereo_rebindCurrent(renderer);
+}
+
+static void N3DSStereo_endView(Renderer* base) {
+    if (gStereo.splitActive) N3DSStereo_endSplit((N3DSRenderer*) base, arrlenu(gStereo.records));
 }
 
 #include "n3ds_stereo_vtable.inc"
@@ -490,6 +693,7 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
 // After the GUI, before the overlays: plays the frame back for the right eye. Returns whether the frame is in 3D.
 bool N3DSRenderer_stereoFinish(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (gStereo.splitActive) N3DSStereo_endSplit(renderer, arrlenu(gStereo.records));
     bool recorded = gStereo.recording;
     gStereo.recording = false;
     // The 3D mode stays on while 3D is wanted, even for a frame shown flat (citro3d then shows the left picture to both
@@ -518,6 +722,12 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
         if (!gStereo.wanted && gStereo.idleFrames < N3DS_STEREO_IDLE_RELEASE_FRAMES) {
             if (++gStereo.idleFrames == N3DS_STEREO_IDLE_RELEASE_FRAMES) {
                 N3DSStereo_releaseAllRight(renderer);
+                if (gStereo.fgTarget != NULL || gStereo.fgTexture.data != NULL) {
+                    N3DSDeferredSurfaceFree pending = { .target = gStereo.fgTarget, .texture = gStereo.fgTexture, .frame = renderer->frameSequence };
+                    arrput(renderer->deferredSurfaceFrees, pending);
+                    gStereo.fgTarget = NULL;
+                    memset(&gStereo.fgTexture, 0, sizeof(gStereo.fgTexture));
+                }
                 for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) renderer->surfaces[i].stereoIndependent = false;
             }
         }
@@ -537,15 +747,24 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     float rightShift = gStereo.shift;
     uint32_t currentSnapshot = UINT32_MAX;
     bool discard = false;
+    bool composited = !gStereo.splitDone;
     size_t at = 0, end = arrlenu(gStereo.records);
     while (at + sizeof(N3DSStereoRecordHeader) <= end) {
         const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
         if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
+        size_t offset = at;
         at += header->size;
-        // Drawing into a surface that is the same for both eyes: already done by the left eye.
+        if (!composited && offset >= gStereo.splitEnd) {
+            N3DSStereo_replayComposite(renderer);
+            composited = true;
+        }
         int32_t sampled = -1, dest = header->target;
-        if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest) && dest != RENDER_TARGET_HOST_FRAMEBUFFER &&
-            !N3DSStereo_isDependent(dest)) {
+        bool draws = N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest);
+        // Drawing into a surface that is the same for both eyes: already done by the left eye.
+        if (draws && dest != RENDER_TARGET_HOST_FRAMEBUFFER && !N3DSStereo_isDependent(dest)) continue;
+        // The view's near part: it is in the fg layer, laid over the right eye's far layers at splitEnd.
+        if (draws && gStereo.splitDone && dest == gStereo.splitSurface && offset >= gStereo.splitStart &&
+            offset < gStereo.splitEnd) {
             continue;
         }
         if (header->snapshot != currentSnapshot && header->snapshot < (uint32_t) arrlenu(gStereo.snapshots)) {
@@ -561,6 +780,7 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
         N3DSStereo_replayCall(base, header->fn, header + 1, &discard);
         renderer->stereoShiftX = 0.0f;
     }
+    if (!composited) N3DSStereo_replayComposite(renderer);
     N3DSRenderer_flushC2DQueue(renderer);
     gStereo.replaying = false;
     N3DSStereo_swapEyes(renderer);

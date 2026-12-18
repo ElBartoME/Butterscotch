@@ -169,7 +169,10 @@ changes) and played back for the right eye, with the top screen's right target a
 drawn into that frame swapped in. Far layers drawn into the view's target are offset by `stereoShiftX` (left eye left,
 right eye right). Only surfaces that end up different for the right eye (a far layer drawn into them, or a surface
 that differs drawn into them) get a right-eye copy and are drawn again; the others (light map, HUD, Samus) are read
-as the left eye left them. The runner reports each drawable's depth through `Renderer.stereoDepth`. Off on the pause screen,
+as the left eye left them. Split view: a view's near drawables go into a transparent premultiplied layer laid over
+the view when it ends, so the right eye redraws only the far layers and lays the same layer over them (blending that
+can't be layered that way, such as the dark rooms' subtractive light, ends the split for the rest of that view).
+The runner reports each drawable's depth through `Renderer.stereoDepth` and calls `stereoBeginView`/`stereoEndView`. Off on the pause screen,
 with the slider down, and for a frame whose right-eye copies don't fit in VRAM (logged). Details in `n3ds_stereo.inc`.
 
 ## Built-in scripts ("Fast scripts")

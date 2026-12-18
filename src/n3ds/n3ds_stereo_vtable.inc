@@ -449,7 +449,7 @@ static void N3DSStereoRec_beginFrame(Renderer* renderer, int32_t gameW, int32_t 
             a->windowH = windowH;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->beginFrame(renderer, gameW, gameH, windowW, windowH);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -459,7 +459,7 @@ static void N3DSStereoRec_endFrameInit(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->endFrameInit(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -469,7 +469,7 @@ static void N3DSStereoRec_endFrameEnd(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->endFrameEnd(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -488,7 +488,7 @@ static void N3DSStereoRec_beginView(Renderer* renderer, int32_t viewX, int32_t v
             a->viewAngle = viewAngle;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->beginView(renderer, viewX, viewY, viewW, viewH, portX, portY, portW, portH, viewAngle);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -498,7 +498,7 @@ static void N3DSStereoRec_endView(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->endView(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -510,7 +510,7 @@ static void N3DSStereoRec_applyProjection(Renderer* renderer, const Matrix4f* vi
             a->projectionMatrix = *projectionMatrix;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->applyProjection(renderer, viewMatrix, projectionMatrix);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -527,7 +527,7 @@ static void N3DSStereoRec_beginGUI(Renderer* renderer, int32_t guiW, int32_t gui
             a->targetSurfaceId = targetSurfaceId;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->beginGUI(renderer, guiW, guiH, portX, portY, portW, portH, targetSurfaceId);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -542,7 +542,7 @@ static void N3DSStereoRec_setGuiProjection(Renderer* renderer, int32_t guiW, int
             a->renderingToUserSurface = renderingToUserSurface;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->setGuiProjection(renderer, guiW, guiH, portW, portH, renderingToUserSurface);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -552,7 +552,7 @@ static void N3DSStereoRec_endGUI(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->endGUI(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -572,7 +572,7 @@ static void N3DSStereoRec_drawSprite(Renderer* renderer, int32_t tpagIndex, floa
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawSprite(renderer, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -596,7 +596,7 @@ static void N3DSStereoRec_drawSpritePart(Renderer* renderer, int32_t tpagIndex, 
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawSpritePart(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -623,7 +623,7 @@ static void N3DSStereoRec_drawSpritePartColor(Renderer* renderer, int32_t tpagIn
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawSpritePartColor(renderer, tpagIndex, srcOffX, srcOffY, srcW, srcH, x, y, xscale, yscale, angleDeg, pivotX, pivotY, color1, color2, color3, color4, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -643,7 +643,7 @@ static void N3DSStereoRec_drawSpritePos(Renderer* renderer, int32_t tpagIndex, f
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawSpritePos(renderer, tpagIndex, x1, y1, x2, y2, x3, y3, x4, y4, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -660,7 +660,7 @@ static void N3DSStereoRec_drawRectangle(Renderer* renderer, float x1, float y1, 
             a->outline = outline;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawRectangle(renderer, x1, y1, x2, y2, color, alpha, outline);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -680,7 +680,7 @@ static void N3DSStereoRec_drawRectangleColor(Renderer* renderer, float x1, float
             a->outline = outline;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawRectangleColor(renderer, x1, y1, x2, y2, color1, color2, color3, color4, alpha, outline);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -697,7 +697,7 @@ static void N3DSStereoRec_drawLine(Renderer* renderer, float x1, float y1, float
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawLine(renderer, x1, y1, x2, y2, width, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -718,7 +718,7 @@ static void N3DSStereoRec_drawTriangle(Renderer *renderer, float x1, float y1, f
             a->outline = outline;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawTriangle(renderer, x1, y1, x2, y2, x3, y3, color1, color2, color3, alpha, outline);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -736,7 +736,7 @@ static void N3DSStereoRec_drawLineColor(Renderer* renderer, float x1, float y1, 
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawLineColor(renderer, x1, y1, x2, y2, width, color1, color2, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -753,7 +753,7 @@ static void N3DSStereoRec_drawText(Renderer* renderer, const char* text, float x
             a->lineSeparation = lineSeparation;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawText(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -775,7 +775,7 @@ static void N3DSStereoRec_drawTextColor(Renderer* renderer, const char* text, fl
             a->lineSeparation = lineSeparation;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawTextColor(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -797,7 +797,7 @@ static void N3DSStereoRec_drawTextUI(Renderer* renderer, const char* text, float
             a->lineSeparation = lineSeparation;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawTextUI(renderer, text, x, y, xscale, yscale, angleDeg, c1, c2, c3, c4, alpha, lineSeparation);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -808,7 +808,7 @@ static void N3DSStereoRec_primitiveBegin(Renderer* renderer, int32_t primitiveTy
             a->primitiveType = primitiveType;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->primitiveBegin(renderer, primitiveType);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -820,7 +820,7 @@ static void N3DSStereoRec_primitiveBeginTexture(Renderer* renderer, int32_t prim
             a->texture = texture;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->primitiveBeginTexture(renderer, primitiveType, texture);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -830,7 +830,7 @@ static void N3DSStereoRec_primitiveEnd(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->primitiveEnd(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -847,7 +847,7 @@ static void N3DSStereoRec_drawVertex(Renderer* renderer, float x, float y, float
             a->v = v;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawVertex(renderer, x, y, z, color, alpha, u, v);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -862,7 +862,7 @@ static void N3DSStereoRec_drawVertexBuffer(Renderer* renderer, VertexBuffer* buf
             a->count = count;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawVertexBuffer(renderer, buffer, primitive, texture, offset, count);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -872,7 +872,7 @@ static void N3DSStereoRec_flush(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->flush(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -884,7 +884,7 @@ static void N3DSStereoRec_clearScreen(Renderer* renderer, uint32_t color, float 
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW | N3DS_STEREO_CALL_CLEAR, -1);
     gStereoReal->clearScreen(renderer, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -895,7 +895,7 @@ static void N3DSStereoRec_gpuSetBlendMode(Renderer* renderer, int32_t mode) {
             a->mode = mode;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetBlendMode(renderer, mode);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -909,7 +909,7 @@ static void N3DSStereoRec_gpuSetBlendModeExt(Renderer* renderer, int32_t sfactor
             a->dfactor_alpha = dfactor_alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetBlendModeExt(renderer, sfactor, dfactor, sfactor_alpha, dfactor_alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -920,7 +920,7 @@ static void N3DSStereoRec_gpuSetBlendEnable(Renderer* renderer, bool enable) {
             a->enable = enable;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetBlendEnable(renderer, enable);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -931,7 +931,7 @@ static void N3DSStereoRec_gpuSetTexFilter(Renderer* renderer, bool enable) {
             a->enable = enable;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetTexFilter(renderer, enable);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -942,7 +942,7 @@ static void N3DSStereoRec_gpuSetAlphaTestEnable(Renderer* renderer, bool enable)
             a->enable = enable;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetAlphaTestEnable(renderer, enable);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -953,7 +953,7 @@ static void N3DSStereoRec_gpuSetAlphaTestRef(Renderer* renderer, uint8_t ref) {
             a->ref = ref;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetAlphaTestRef(renderer, ref);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -967,7 +967,7 @@ static void N3DSStereoRec_gpuSetColorWriteEnable(Renderer* renderer, bool red, b
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetColorWriteEnable(renderer, red, green, blue, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -979,7 +979,7 @@ static void N3DSStereoRec_gpuSetFog(Renderer* renderer, bool enable, uint32_t co
             a->color = color;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetFog(renderer, enable, color);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -992,7 +992,7 @@ static void N3DSStereoRec_drawTile(Renderer* renderer, RoomTile* tile, float off
             a->offsetY = offsetY;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawTile(renderer, tile, offsetX, offsetY);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1015,7 +1015,7 @@ static void N3DSStereoRec_drawSpriteTiled(Renderer* renderer, int32_t tpagIndex,
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawSpriteTiled(renderer, tpagIndex, originX, originY, x, y, xscale, yscale, tileX, tileY, roomW, roomH, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1027,7 +1027,7 @@ static bool N3DSStereoRec_setRenderTarget(Renderer* renderer, int32_t surfaceID,
             a->implicitApplicationSurface = implicitApplicationSurface;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     bool result = gStereoReal->setRenderTarget(renderer, surfaceID, implicitApplicationSurface);
     N3DSStereo_endLiveCall(renderer);
     return result;
@@ -1050,7 +1050,7 @@ static void N3DSStereoRec_drawSurface(Renderer* renderer, int32_t surfaceID, int
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, surfaceID);
     gStereoReal->drawSurface(renderer, surfaceID, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1075,7 +1075,7 @@ static void N3DSStereoRec_drawSurfaceColor(Renderer* renderer, int32_t surfaceID
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, surfaceID);
     gStereoReal->drawSurfaceColor(renderer, surfaceID, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color1, color2, color3, color4, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1094,7 +1094,7 @@ static void N3DSStereoRec_drawSurfaceTiled(Renderer* renderer, int32_t surfaceID
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, surfaceID);
     gStereoReal->drawSurfaceTiled(renderer, surfaceID, x, y, xscale, yscale, roomW, roomH, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1113,7 +1113,7 @@ static void N3DSStereoRec_surfaceCopy(Renderer* renderer, int32_t destSurfaceID,
             a->part = part;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW | N3DS_STEREO_CALL_COPY, srcSurfaceID);
     gStereoReal->surfaceCopy(renderer, destSurfaceID, destX, destY, srcSurfaceID, srcX, srcY, srcW, srcH, part);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1142,7 +1142,7 @@ static void N3DSStereoRec_drawTiledPart(Renderer* renderer, int32_t tpagIndex, i
             a->alpha = alpha;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, N3DS_STEREO_CALL_DRAW, -1);
     gStereoReal->drawTiledPart(renderer, tpagIndex, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH, color, alpha);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1153,7 +1153,7 @@ static void N3DSStereoRec_gpuSetShader(Renderer* renderer, int32_t shaderIndex) 
             a->shaderIndex = shaderIndex;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuSetShader(renderer, shaderIndex);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1163,7 +1163,7 @@ static void N3DSStereoRec_gpuResetShader(Renderer* renderer) {
         if (a != NULL) {
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->gpuResetShader(renderer);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1179,7 +1179,7 @@ static void N3DSStereoRec_shaderSetUniformF(Renderer* renderer, int32_t handle, 
             a->value4 = value4;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->shaderSetUniformF(renderer, handle, count, value1, value2, value3, value4);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1195,7 +1195,7 @@ static void N3DSStereoRec_shaderSetUniformI(Renderer* renderer, int32_t handle, 
             a->value4 = value4;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->shaderSetUniformI(renderer, handle, count, value1, value2, value3, value4);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1207,7 +1207,7 @@ static void N3DSStereoRec_textureSetStage(Renderer* renderer, int32_t slot, uint
             a->texID = texID;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->textureSetStage(renderer, slot, texID);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1219,7 +1219,7 @@ static void N3DSStereoRec_setMatrix(Renderer* renderer, int32_t matrixType, Matr
             a->matrix = matrix;
         }
     }
-    N3DSStereo_beginLiveCall(renderer);
+    N3DSStereo_beginLiveCall(renderer, 0, -1);
     gStereoReal->setMatrix(renderer, matrixType, matrix);
     N3DSStereo_endLiveCall(renderer);
 }
@@ -1642,6 +1642,39 @@ static bool N3DSStereo_callInfo(uint16_t fn, const void* args, int32_t* sampled,
         default:
             (void) args;
             (void) dest;
+            return false;
+    }
+}
+
+static bool N3DSStereo_isDraw(uint16_t fn) {
+    switch (fn) {
+        case N3DS_STEREO_FN_drawSprite:
+        case N3DS_STEREO_FN_drawSpritePart:
+        case N3DS_STEREO_FN_drawSpritePartColor:
+        case N3DS_STEREO_FN_drawSpritePos:
+        case N3DS_STEREO_FN_drawRectangle:
+        case N3DS_STEREO_FN_drawRectangleColor:
+        case N3DS_STEREO_FN_drawLine:
+        case N3DS_STEREO_FN_drawTriangle:
+        case N3DS_STEREO_FN_drawLineColor:
+        case N3DS_STEREO_FN_drawText:
+        case N3DS_STEREO_FN_drawTextColor:
+        case N3DS_STEREO_FN_drawTextUI:
+        case N3DS_STEREO_FN_primitiveBegin:
+        case N3DS_STEREO_FN_primitiveBeginTexture:
+        case N3DS_STEREO_FN_primitiveEnd:
+        case N3DS_STEREO_FN_drawVertex:
+        case N3DS_STEREO_FN_drawVertexBuffer:
+        case N3DS_STEREO_FN_clearScreen:
+        case N3DS_STEREO_FN_drawTile:
+        case N3DS_STEREO_FN_drawSpriteTiled:
+        case N3DS_STEREO_FN_drawSurface:
+        case N3DS_STEREO_FN_drawSurfaceColor:
+        case N3DS_STEREO_FN_drawSurfaceTiled:
+        case N3DS_STEREO_FN_surfaceCopy:
+        case N3DS_STEREO_FN_drawTiledPart:
+            return true;
+        default:
             return false;
     }
 }

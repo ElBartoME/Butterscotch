@@ -533,6 +533,7 @@ enum {
 static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, bool force);
 static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surface);
 static void N3DSStereo_releaseRight(N3DSRenderer* renderer, N3DSSurface* surface);
+static void N3DSStereo_adjustSplitAlpha(const N3DSRenderer* renderer, GPU_BLENDFACTOR dst, GPU_BLENDFACTOR* srcA, GPU_BLENDFACTOR* dstA);
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
@@ -2140,6 +2141,7 @@ static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer) {
         dst = N3DSRenderer_blendFactor(renderer->blendDstFactor, GPU_ONE_MINUS_SRC_ALPHA);
         srcA = N3DSRenderer_blendFactor(renderer->blendSrcAlphaFactor, src);
         dstA = N3DSRenderer_blendFactor(renderer->blendDstAlphaFactor, dst);
+        N3DSStereo_adjustSplitAlpha(renderer, dst, &srcA, &dstA);
     }
     uint32_t key = 0x80000000u | (uint32_t) equation | ((uint32_t) src << 4) | ((uint32_t) dst << 8) |
         ((uint32_t) srcA << 12) | ((uint32_t) dstA << 16);
@@ -6538,6 +6540,7 @@ Renderer* N3DSRenderer_create(void) {
     N3DSGate_install(&N3DSRenderer_gateVtable, &N3DSRenderer_stereoVtable);
     gStereo.renderer = renderer;
     renderer->base.stereoBeginView = N3DSStereo_beginView;
+    renderer->base.stereoEndView = N3DSStereo_endView;
     renderer->base.vtable = &N3DSRenderer_gateVtable;
     renderer->base.drawColor = 0xFFFFFF;
     renderer->base.drawAlpha = 1.0f;

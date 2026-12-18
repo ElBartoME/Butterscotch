@@ -1507,6 +1507,8 @@ void Runner_draw(Runner* runner) {
 
     // Draw foreground backgrounds (in front of instances, behind GUI)
     drawGMS1Backgrounds(runner, true);
+
+    if (stereoRenderer != nullptr && stereoRenderer->stereoEndView != nullptr) stereoRenderer->stereoEndView(stereoRenderer);
 }
 
 // Open a GUI-space draw pass and remember its parameters so surface_reset_target can restore the GUI target + projection when the surface stack pops back to empty mid-pass.
