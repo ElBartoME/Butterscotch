@@ -45,7 +45,7 @@ static inline bool Renderer_isFiniteFloat(float v) { return isfinite(v); }
 #define N3DS_TOP_HEIGHT 240
 #define N3DS_BOTTOM_WIDTH 320
 #define N3DS_BOTTOM_HEIGHT 240
-#define N3DS_SDMC_ASSET_BASE N3DS_SD_DIR "gfx"
+#define N3DS_SDMC_ASSET_BASE N3DS_GAME_DIR "gfx"
 #define N3DS_ROMFS_ASSET_BASE "romfs:/gfx"
 #define N3DS_RENDERER_FILE_BUFFER_SIZE (32u * 1024u)
 #define N3DS_TILE_LAYER_CHUNK_SIZE 256u
@@ -312,6 +312,10 @@ typedef struct {
     int32_t height;
     int32_t backedW; // stored part (<= 1024)
     int32_t backedH;
+    // Texture pixels per surface pixel: 1, or less when VRAM was short and the stored part is kept at a lower
+    // resolution (drawing into it and out of it scales, so the whole surface still shows).
+    float storeScaleX;
+    float storeScaleY;
     C3D_Tex texture;
     C3D_RenderTarget* target;
     Tex3DS_SubTexture subtex;
@@ -405,6 +409,8 @@ typedef struct {
     float viewScaleX;
     float viewScaleY;
     bool blendEnabled;
+    // The blend state citro3d has now (N3DSRenderer_applyBlendState); 0 when unknown (set on citro3d directly).
+    uint32_t appliedBlendKey;
     int32_t blendEquation;
     int32_t blendSrcFactor;
     int32_t blendDstFactor;
@@ -515,6 +521,7 @@ static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, b
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
+static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer);
 
 static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
 static void N3DSRenderer_drawSpritePart(Renderer* base, int32_t tpagIndex, int32_t srcOffX, int32_t srcOffY, int32_t srcW, int32_t srcH, float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha);
@@ -2099,26 +2106,33 @@ static GPU_BLENDFACTOR N3DSRenderer_blendFactor(int32_t factor, GPU_BLENDFACTOR 
     }
 }
 
+// The blend mode the game sets reaches citro3d at the next draw (the draw functions call this first): AM2R's effects
+// switch to additive and back around every glow sprite (each beam, ice beam spark, trail and splash), and each switch
+// flushed the draw queue, even with no draw in between or when the mode came back to the queued one. Now a run of
+// additive sparks between normal sprites goes out as one batch, and only a real change costs a flush.
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer) {
-    if (!renderer->blendEnabled) {
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-        return;
-    }
-
     GPU_BLENDEQUATION equation = GPU_BLEND_ADD;
-    switch (renderer->blendEquation) {
-        case bm_subtract: equation = GPU_BLEND_SUBTRACT; break;
-        case bm_reverse_subtract: equation = GPU_BLEND_REVERSE_SUBTRACT; break;
-        case bm_min: equation = GPU_BLEND_MIN; break;
-        case bm_max: equation = GPU_BLEND_MAX; break;
-        default: break;
+    GPU_BLENDFACTOR src = GPU_ONE, dst = GPU_ZERO, srcA = GPU_ONE, dstA = GPU_ZERO;
+    if (renderer->blendEnabled) {
+        switch (renderer->blendEquation) {
+            case bm_subtract: equation = GPU_BLEND_SUBTRACT; break;
+            case bm_reverse_subtract: equation = GPU_BLEND_REVERSE_SUBTRACT; break;
+            case bm_min: equation = GPU_BLEND_MIN; break;
+            case bm_max: equation = GPU_BLEND_MAX; break;
+            default: break;
+        }
+        src = N3DSRenderer_blendFactor(renderer->blendSrcFactor, GPU_SRC_ALPHA);
+        dst = N3DSRenderer_blendFactor(renderer->blendDstFactor, GPU_ONE_MINUS_SRC_ALPHA);
+        srcA = N3DSRenderer_blendFactor(renderer->blendSrcAlphaFactor, src);
+        dstA = N3DSRenderer_blendFactor(renderer->blendDstAlphaFactor, dst);
     }
-
-    GPU_BLENDFACTOR src = N3DSRenderer_blendFactor(renderer->blendSrcFactor, GPU_SRC_ALPHA);
-    GPU_BLENDFACTOR dst = N3DSRenderer_blendFactor(renderer->blendDstFactor, GPU_ONE_MINUS_SRC_ALPHA);
-    GPU_BLENDFACTOR srcA = N3DSRenderer_blendFactor(renderer->blendSrcAlphaFactor, src);
-    GPU_BLENDFACTOR dstA = N3DSRenderer_blendFactor(renderer->blendDstAlphaFactor, dst);
+    uint32_t key = 0x80000000u | (uint32_t) equation | ((uint32_t) src << 4) | ((uint32_t) dst << 8) |
+        ((uint32_t) srcA << 12) | ((uint32_t) dstA << 16);
+    if (key == renderer->appliedBlendKey) return;
+    // The queued draws were made for the state citro3d has now.
+    N3DSRenderer_flushC2DQueue(renderer);
     C3D_AlphaBlend(equation, equation, src, dst, srcA, dstA);
+    renderer->appliedBlendKey = key;
 }
 
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer) {
@@ -2292,6 +2306,23 @@ static void N3DSRenderer_transformScreenRect(
     *outH = fabsf(screenY1 - screenY0);
 }
 
+// GPU command words kept free for the rest of a frame. Running out of the buffer is a panic in libctru (svcBreak), so
+// a frame with that many texture changes loses its remaining sprites instead (and says so in the log).
+#define N3DS_CMDBUF_RESERVE_WORDS 0x2000u
+
+static bool N3DSRenderer_hasCommandRoom(const N3DSRenderer* renderer) {
+    u32 size = 0, offset = 0;
+    GPUCMD_GetBuffer(NULL, &size, &offset);
+    if (size == 0 || offset + N3DS_CMDBUF_RESERVE_WORDS < size) return true;
+    static uint32_t loggedFrame = UINT32_MAX;
+    if (loggedFrame != (uint32_t) renderer->frameSequence) {
+        loggedFrame = (uint32_t) renderer->frameSequence;
+        logWarn("N3DS: GPU command buffer nearly full (%lu of %lu words): the rest of this frame's sprites are skipped\n",
+            (unsigned long) offset, (unsigned long) size);
+    }
+    return false;
+}
+
 static void N3DSRenderer_drawImageFastFlipped(Renderer* base, C2D_Image* image, float localX, float localY, float xscale, float yscale, bool flipX, bool flipY, uint32_t color, float alpha);
 
 static void N3DSRenderer_drawImageFast(Renderer* base, C2D_Image* image, float localX, float localY, float xscale, float yscale, uint32_t color, float alpha) {
@@ -2300,6 +2331,7 @@ static void N3DSRenderer_drawImageFast(Renderer* base, C2D_Image* image, float l
 
 // flipX/flipY mirror the image inside the same rectangle (citro2d: a negative scale swaps the texcoords).
 static void N3DSRenderer_drawImageFastFlipped(Renderer* base, C2D_Image* image, float localX, float localY, float xscale, float yscale, bool flipX, bool flipY, uint32_t color, float alpha) {
+    if (!N3DSRenderer_hasCommandRoom((const N3DSRenderer*) base)) return;
     if (image == NULL || image->tex == NULL || image->subtex == NULL) return;
     if (!Renderer_isFiniteFloat(localX) || !Renderer_isFiniteFloat(localY) ||
         !Renderer_isFiniteFloat(xscale) || !Renderer_isFiniteFloat(yscale) ||
@@ -2322,6 +2354,7 @@ static void N3DSRenderer_drawImageFastFlipped(Renderer* base, C2D_Image* image, 
     N3DSRenderer_trackTextureUse(renderer, image);
     N3DSRenderer_applyTextureFilterForScale(renderer, image->tex, screenScaleX, screenScaleY);
 
+    N3DSRenderer_applyBlendState(renderer);
     float drawScaleX = flipX ? -screenScaleX : screenScaleX;
     float drawScaleY = flipY ? -screenScaleY : screenScaleY;
     if (N3DSRenderer_isIdentityTint(color, alpha)) {
@@ -3847,6 +3880,8 @@ static void N3DSRenderer_drawImage(Renderer* base, C2D_Image* image, float local
         .depth = 0.5f,
         .angle = C3D_AngleFromDegrees(-angleDeg),
     };
+    N3DSRenderer_applyBlendState(renderer);
+    if (!N3DSRenderer_hasCommandRoom(renderer)) return;
     N3DSRenderer_trackTextureUse(renderer, &drawImage);
     N3DSRenderer_applyTextureFilterForScale(renderer, drawImage.tex, screenScaleX, screenScaleY);
     if (N3DSRenderer_isIdentityTint(color, alpha)) {
@@ -4470,8 +4505,9 @@ static void N3DSRenderer_drawTile(Renderer* base, RoomTile* tile, float offsetX,
     }
 #endif
     uint32_t bgr = tile->color & 0x00FFFFFFu;
-    uint8_t alphaByte = (uint8_t) ((tile->color >> 24) & 0xFFu);
-    float alpha = (alphaByte == 0) ? 1.0f : (float) alphaByte / 255.0f;
+    // tile->alpha starts as the colour's alpha byte (data_win.c) and is what tile_set_alpha changes: AM2R fades the
+    // foreground over its hidden spots with it (oFadeTiles).
+    float alpha = tile->alpha;
     float drawX = (float) tile->x + offsetX;
     float drawY = (float) tile->y + offsetY;
     if (!Renderer_isFiniteFloat(drawX) || !Renderer_isFiniteFloat(drawY) ||
@@ -4812,6 +4848,7 @@ static void N3DSRenderer_drawRectangle(Renderer* base, float x1, float y1, float
     float sh = fabsf(sy2 - sy1);
     u32 rgba = N3DSRenderer_makeColor(color, alpha);
 
+    N3DSRenderer_applyBlendState(renderer);
     if (outline) {
         C2D_DrawLine(sx, sy, rgba, sx + sw, sy, rgba, 1.0f, 0.5f);
         C2D_DrawLine(sx + sw, sy, rgba, sx + sw, sy + sh, rgba, 1.0f, 0.5f);
@@ -4847,6 +4884,7 @@ static void N3DSRenderer_drawLine(Renderer* base, float x1, float y1, float x2, 
 
     float dx = sx2 - sx1;
     float dy = sy2 - sy1;
+    N3DSRenderer_applyBlendState(renderer);
     if ((dx * dx + dy * dy) <= 0.0001f) {
         C2D_DrawRectSolid(sx1, sy1, 0.5f, width, width, N3DSRenderer_makeColor(color, alpha));
         N3DSRenderer_noteC2DDraws(renderer, 1u);
@@ -4916,6 +4954,7 @@ static void N3DSRenderer_drawTriangle(Renderer* base, float x1, float y1, float 
         return;
     }
 
+    N3DSRenderer_applyBlendState(renderer);
     C2D_DrawTriangle(
         sx1,
         sy1,
@@ -4954,6 +4993,7 @@ static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float
 
     float dx = sx2 - sx1;
     float dy = sy2 - sy1;
+    N3DSRenderer_applyBlendState(renderer);
     if ((dx * dx + dy * dy) <= 0.0001f) {
         C2D_DrawRectSolid(sx1, sy1, 0.5f, width, width, N3DSRenderer_makeColor(color1, alpha));
         N3DSRenderer_noteC2DDraws(renderer, 1u);
@@ -5189,6 +5229,7 @@ static void N3DSRenderer_fillTargetOpaque(N3DSRenderer* renderer, u32 rgba) {
     N3DSRenderer_flushC2DQueue(renderer);
     C2D_Flush();
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    renderer->appliedBlendKey = 0;
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C2D_DrawRectSolid(0.0f, 0.0f, 0.5f, w, h, rgba);
     C2D_Flush();
@@ -5327,8 +5368,12 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     u64 texStart = N3DSProf_begin();
     // 32-bit when it fits. VRAM is two 3 MB banks and a render target has to sit in one, so a big surface may not
     // (AM2R's 2048x1024 pause map wants 4 MB at RGBA8, 2 MB at RGBA5551, with ~2 MB free per bank). Then it gets
-    // 16 bits, and then less stored area: halving the larger side keeps the top-left part, which is where AM2R
-    // draws (its map uses about 600x464 of the surface).
+    // 16 bits, and then a smaller texture. A surface over the PICA limit keeps the top-left part of what it stores,
+    // which is where AM2R draws (its map uses about 600x464 of the surface). One within it is drawn whole, so it keeps
+    // all of its area at a lower resolution: kept as the top-left part, the dark rooms' 512x256 light map darkened
+    // only part of the screen once VRAM was short (rm_a3b08, rm_a6b10 on hardware, where the banks split VRAM).
+    int32_t fullW = backedW, fullH = backedH;
+    bool scaleOnShrink = width <= 1024 && height <= 1024;
     bool ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     GPU_TEXCOLOR fmt = GPU_RGBA8;
     while (!ok) {
@@ -5344,9 +5389,19 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         if (backedH > texH) backedH = texH;
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     }
-    if (ok && (fmt != GPU_RGBA8 || backedW < (width > 1024 ? 1024 : width) || backedH < (height > 1024 ? 1024 : height))) {
-        logWarn("N3DS: surface %dx%d stores %dx%d at %s (VRAM)\n", (int) width, (int) height, (int) backedW, (int) backedH,
-            fmt == GPU_RGBA8 ? "RGBA8" : "RGBA5551");
+    if (ok && (fmt != GPU_RGBA8 || backedW < fullW || backedH < fullH)) {
+        logWarn("N3DS: surface %dx%d stores %dx%d at %s (VRAM)%s\n", (int) width, (int) height, (int) backedW, (int) backedH,
+            fmt == GPU_RGBA8 ? "RGBA8" : "RGBA5551", scaleOnShrink && (backedW < fullW || backedH < fullH) ? ", scaled to the whole surface" : "");
+    }
+    // Texture pixels used: backedW x backedH. Scaled, the surface's stored part stays fullW x fullH in its own pixels.
+    int32_t storedW = backedW, storedH = backedH;
+    surface->storeScaleX = 1.0f;
+    surface->storeScaleY = 1.0f;
+    if (scaleOnShrink) {
+        surface->storeScaleX = (float) storedW / (float) fullW;
+        surface->storeScaleY = (float) storedH / (float) fullH;
+        backedW = fullW;
+        backedH = fullH;
     }
     N3DSProf_end(N3DS_PROF_TEX, texStart);
     surface->inVRAM = ok;
@@ -5374,8 +5429,8 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     surface->subtex.height = (uint16_t) backedH;
     surface->subtex.left = 0.0f;
     surface->subtex.top = 1.0f;
-    surface->subtex.right = (float) backedW / (float) texW;
-    surface->subtex.bottom = 1.0f - (float) backedH / (float) texH;
+    surface->subtex.right = (float) storedW / (float) texW;
+    surface->subtex.bottom = 1.0f - (float) storedH / (float) texH;
     // New surfaces start transparent black (GameMaker leaves them undefined); cleared on first bind, on the GPU.
     surface->needsClear = true;
     return true;
@@ -5514,6 +5569,15 @@ static void N3DSRenderer_updateMapping(N3DSRenderer* renderer) {
     }
     if (fabsf(m[1]) > 1e-6f || fabsf(m[4]) > 1e-6f) {
         N3DS_UNIMPL("viewRotation", "m1=%.3f m4=%.3f", m[1], m[4]);
+    }
+    // A surface stored at a lower resolution (storeScale): surface pixels to texture pixels.
+    N3DSSurface* target = renderer->currentTargetSurface != RENDER_TARGET_HOST_FRAMEBUFFER ?
+        N3DSRenderer_getSurface(renderer, renderer->currentTargetSurface) : NULL;
+    if (target != NULL && (target->storeScaleX != 1.0f || target->storeScaleY != 1.0f)) {
+        ax *= target->storeScaleX;
+        bx *= target->storeScaleX;
+        ay *= target->storeScaleY;
+        by *= target->storeScaleY;
     }
 #ifdef N3DS_DIAG_PATTERN
     if (renderer->diagMappingLogs < 12u) {
@@ -5725,6 +5789,7 @@ void N3DSRenderer_drawBottomSnapshot(Renderer* base) {
     if (!renderer->bottomShotValid) return;
     N3DSRenderer_beginScreenOverlay(base, false);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    renderer->appliedBlendKey = 0;
     C2D_Image image = { .tex = &renderer->bottomShot, .subtex = &renderer->bottomShotSubtex };
     C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
     N3DSRenderer_endScreenOverlay(base);
@@ -5735,6 +5800,7 @@ void N3DSRenderer_drawFrozenTop(Renderer* base) {
     if (!renderer->frozenTopValid) return;
     N3DSRenderer_beginScreenOverlay(base, true);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    renderer->appliedBlendKey = 0;
     C2D_Image image = { .tex = &renderer->frozenTop, .subtex = &renderer->frozenTopSubtex };
     C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
     N3DSRenderer_endScreenOverlay(base);
@@ -5800,6 +5866,7 @@ static void N3DSRenderer_endFrameEnd(Renderer* base) {
     float scaleY = dh / (float) app->height;
     bool integer = scale == floorf(scale) && scaleY == floorf(scaleY);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    renderer->appliedBlendKey = 0;
     C3D_TexSetFilter(&app->texture, integer ? GPU_NEAREST : GPU_LINEAR, integer ? GPU_NEAREST : GPU_LINEAR);
     C2D_DrawImageAt(app->image, dx, dy, 0.5f, NULL, scale, scaleY);
 #ifdef N3DS_DIAG_PATTERN
@@ -5904,8 +5971,9 @@ static void N3DSRenderer_drawSurfaceRegion(Renderer* base, N3DSSurface* surface,
     if (srcLeft + srcWidth > surface->backedW) srcWidth = surface->backedW - srcLeft;
     if (srcTop + srcHeight > surface->backedH) srcHeight = surface->backedH - srcTop;
     if (srcWidth <= 0 || srcHeight <= 0) return;
-    float texW = (float) surface->texture.width;
-    float texH = (float) surface->texture.height;
+    // Texture coordinates in stored pixels (storeScale), the size drawn in surface pixels.
+    float texW = (float) surface->texture.width / surface->storeScaleX;
+    float texH = (float) surface->texture.height / surface->storeScaleY;
     Tex3DS_SubTexture subtex = {
         .width = (uint16_t) srcWidth,
         .height = (uint16_t) srcHeight,
@@ -6079,7 +6147,6 @@ static void N3DSRenderer_deleteSprite(Renderer* base, int32_t spriteIndex) {
 static void N3DSRenderer_gpuSetBlendMode(Renderer* base, int32_t mode) {
     N3DS_ZONE(N3DS_ZONE_STATE);
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    N3DSRenderer_flushC2DQueue(renderer);
     renderer->blendEnabled = true;
     // GameMaker's blend modes (GameMaker-HTML5 draw_set_blend_mode, and the GL renderer's GLCommon tables): bm_subtract
     // and bm_max aren't the GPU's subtract/max equations but factor pairs with an add (bm_subtract = dest x (1 - src
@@ -6099,13 +6166,11 @@ static void N3DSRenderer_gpuSetBlendMode(Renderer* base, int32_t mode) {
     renderer->blendSrcAlphaFactor = renderer->blendSrcFactor;
     renderer->blendDstAlphaFactor = renderer->blendDstFactor;
     renderer->blendMode = mode;
-    N3DSRenderer_applyBlendState(renderer);
 }
 
 static void N3DSRenderer_gpuSetBlendModeExt(Renderer* base, int32_t sfactor, int32_t dfactor, int32_t sfactorAlpha, int32_t dfactorAlpha) {
     N3DS_ZONE(N3DS_ZONE_STATE);
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    N3DSRenderer_flushC2DQueue(renderer);
     renderer->blendEnabled = true;
     renderer->blendEquation = bm_normal;
     renderer->blendSrcFactor = sfactor;
@@ -6113,7 +6178,6 @@ static void N3DSRenderer_gpuSetBlendModeExt(Renderer* base, int32_t sfactor, int
     renderer->blendSrcAlphaFactor = sfactorAlpha;
     renderer->blendDstAlphaFactor = dfactorAlpha;
     renderer->blendMode = bm_complex;
-    N3DSRenderer_applyBlendState(renderer);
 }
 
 static BlendFactors N3DSRenderer_gpuGetBlendFactors(Renderer* base) {
@@ -6128,9 +6192,7 @@ static int32_t N3DSRenderer_gpuGetBlendMode(Renderer* base) {
 static void N3DSRenderer_gpuSetBlendEnable(Renderer* base, bool enable) {
     N3DS_ZONE(N3DS_ZONE_STATE);
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    N3DSRenderer_flushC2DQueue(renderer);
     renderer->blendEnabled = enable;
-    N3DSRenderer_applyBlendState(renderer);
 }
 
 static bool N3DSRenderer_gpuGetBlendEnable(Renderer* base) {
@@ -6222,6 +6284,7 @@ static void N3DSRenderer_drawRectangleColor(Renderer* base, float x1, float y1, 
     float sy1 = N3DSRenderer_transformScreenY(renderer, y1);
     float sx2 = N3DSRenderer_transformScreenX(renderer, x2);
     float sy2 = N3DSRenderer_transformScreenY(renderer, y2);
+    N3DSRenderer_applyBlendState(renderer);
     C2D_DrawRectangle(sx1 < sx2 ? sx1 : sx2, sy1 < sy2 ? sy1 : sy2, 0.5f, fabsf(sx2 - sx1), fabsf(sy2 - sy1),
         N3DSRenderer_makeColor(color1, alpha), N3DSRenderer_makeColor(color2, alpha),
         N3DSRenderer_makeColor(color4, alpha), N3DSRenderer_makeColor(color3, alpha));
@@ -6381,15 +6444,43 @@ static RendererVtable N3DSRenderer_vtable = {
 // code did.
 static bool gFrameOpen;
 static double gFrameWaitMs, gFrameGpuMs;
+// Pacing: one frame per tick of C3D_FrameRate, but a frame that is already late starts at once. (C3D_FRAME_SYNCDRAW
+// waits for the next tick after the call; the gate is reached after the step or inside it, so a frame that passed its
+// tick lost most of another one, and frameskip missed 30 fps with a quarter of its time to spare.)
+static u32 gPacedTick[2];
+static bool gPaceLate = true;
+
+static void N3DSRenderer_paceFrame(void) {
+    u32 now[2] = { C3D_FrameCounter(0), C3D_FrameCounter(1) };
+    while (now[0] == gPacedTick[0] || now[1] == gPacedTick[1]) {
+        gspWaitForAnyEvent();
+        now[0] = C3D_FrameCounter(0);
+        now[1] = C3D_FrameCounter(1);
+    }
+    gPacedTick[0] = now[0];
+    gPacedTick[1] = now[1];
+}
+
+void N3DSRenderer_setPaceLate(bool on) {
+    gPaceLate = on;
+}
+
+static void N3DSGate_runDeferred(void); // n3ds_gate_vtable.inc
 
 void N3DSRenderer_frameGate(void) {
     if (gFrameOpen) return;
     N3DS_ZONE(N3DS_ZONE_FRAME_WAIT);
     u64 start = svcGetSystemTick();
-    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    if (gPaceLate) {
+        N3DSRenderer_paceFrame();
+        C3D_FrameBegin(0); // waits for the previous frame's GPU work
+    } else {
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    }
     gFrameWaitMs = (double) (svcGetSystemTick() - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();
     gFrameOpen = true;
+    N3DSGate_runDeferred();
 }
 
 void N3DSRenderer_frameEnd(void) {

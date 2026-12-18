@@ -20,6 +20,9 @@
 #ifdef N3DS_FRAME_PROFILER
 #include "n3ds/n3ds_prof.h"
 #endif
+#ifdef __3DS__
+#include "n3ds/n3ds_am2r_native.h"
+#endif
 
 // ===[ Runtime Layer Teardown Helpers ]===
 void Runner_freeRuntimeLayer(RuntimeLayer* runtimeLayer) {
@@ -95,6 +98,7 @@ static int32_t findEventCodeIdAndOwner(Runner* runner, int32_t objectIndex, int3
 
 void Runner_addInstanceToObjectLists(Runner* runner, Instance* inst) {
     DataWin* dataWin = runner->dataWin;
+    runner->objectListsVersion++;
     int32_t currentObj = inst->objectIndex;
     int32_t depth = 0;
     while (currentObj >= 0 && dataWin->objt.count > (uint32_t) currentObj && 32 > depth) {
@@ -124,6 +128,7 @@ static bool removeInstanceFromList(Instance*** listPtr, Instance* inst) {
 
 void Runner_removeInstanceFromObjectLists(Runner* runner, Instance* inst) {
     DataWin* dataWin = runner->dataWin;
+    runner->objectListsVersion++;
     int32_t currentObj = inst->objectIndex;
     int32_t depth = 0;
     while (currentObj >= 0 && dataWin->objt.count > (uint32_t) currentObj && 32 > depth) {
@@ -138,6 +143,7 @@ void Runner_removeInstanceFromObjectLists(Runner* runner, Instance* inst) {
 
 void Runner_clearAllObjectLists(Runner* runner) {
     if (runner->instancesByObject == nullptr) return;
+    runner->objectListsVersion++;
     uint32_t count = runner->dataWin->objt.count;
     repeat(count, i) {
         arrsetlen(runner->instancesByObject[i], 0);
@@ -1173,6 +1179,10 @@ static void drawInstanceNormally(Runner* runner, Instance* inst) {
         int32_t codeId = findEventCodeIdAndOwner(runner, inst->objectIndex, EVENT_DRAW, DRAW_NORMAL, &ownerObjectIndex);
         if (codeId >= 0)
             Runner_executeResolvedEvent(runner, inst, EVENT_DRAW, DRAW_NORMAL, codeId, ownerObjectIndex);
+#ifdef __3DS__
+        else if (N3DSAm2rNative_drawCluster(runner, inst))
+            return;
+#endif
         else if (runner->renderer != nullptr)
             Renderer_drawSelf(runner->renderer, inst);
     }
@@ -1642,6 +1652,21 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
                 runner->viewCurrent = (int32_t) vi;
                 runner->renderer->cameraCurrent = runner->views[runner->viewCurrent].cameraId;
                 runner->renderer->vtable->applyProjection(runner->renderer, &camera->viewMatrix, &camera->projectionMatrix);
+
+                // A surface keeps its pixels, and nothing redraws what is outside the room. AM2R 1.5's widescreen
+                // surface is wider than the room, so at an exit the margin kept old pixels and the tiles there smeared
+                // as the view scrolled. Only that part is cleared (black, like the screen): the rest stays as the game
+                // left it, which its item screen relies on (it draws this surface onto itself as the frozen frame).
+                {
+                    float vx = camera->viewX, vy = camera->viewY;
+                    float vw = (float) camera->viewWidth, vh = (float) camera->viewHeight;
+                    float rw = (float) runner->currentRoom->width, rh = (float) runner->currentRoom->height;
+                    const float pad = 64.0f;
+                    if (vx < 0.0f) renderer->vtable->drawRectangle(renderer, vx - pad, vy - pad, 0.0f, vy + vh + pad, 0, 1.0f, false);
+                    if (vx + vw > rw) renderer->vtable->drawRectangle(renderer, rw, vy - pad, vx + vw + pad, vy + vh + pad, 0, 1.0f, false);
+                    if (vy < 0.0f) renderer->vtable->drawRectangle(renderer, vx - pad, vy - pad, vx + vw + pad, 0.0f, 0, 1.0f, false);
+                    if (vy + vh > rh) renderer->vtable->drawRectangle(renderer, vx - pad, rh, vx + vw + pad, vy + vh + pad, 0, 1.0f, false);
+                }
 
                 Runner_draw(runner);
 
@@ -2659,10 +2684,14 @@ static void populateObjectsWithAnyEventOfType(Runner* runner) {
             repeat(entryCount, i) {
                 int32_t obj = entries[i].concreteObjectId;
                 if (obj < 0 || obj >= objectCount) continue;
-                if (seen[obj]) continue;
                 seen[obj] = 1;
-                arrput(runner->objectsWithAnyEventOfType[t], obj);
             }
+        }
+        // In object order, as the native runner walks its per-event object table (not in the order of the event
+        // subtypes found above). Collision dispatch depends on it: in AM2R 1.5.5 oDoor must see an oBeam before the
+        // beam's own collision with the door's oSolid1 block destroys it, or no beam ever opens a door.
+        repeat(objectCount, obj) {
+            if (seen[obj]) arrput(runner->objectsWithAnyEventOfType[t], (int32_t) obj);
         }
     }
 
@@ -3821,6 +3850,47 @@ static int sortInstancesByObjectIndexThenInstanceIdAscending(const void* element
     return 0;
 }
 
+// A target object's instances, sorted as collision dispatch visits them, kept while the object lists don't change: the
+// descendant-inclusive lists are in creation order, so they were copied and sorted again for every self instance.
+typedef struct {
+    int32_t targetObjIndex;
+    uint32_t listsVersion;
+    Instance** sorted; // stb_ds
+} CollisionTargetCache;
+
+static CollisionTargetCache* gCollisionTargetCaches = nullptr; // stb_ds
+
+// Pushes the target's instances, sorted, as a snapshot (like Runner_pushInstancesOfObject); returns its base.
+static int32_t pushSortedInstancesOfObject(Runner* runner, int32_t targetObjIndex) {
+    CollisionTargetCache* cache = nullptr;
+    repeat(arrlen(gCollisionTargetCaches), i) {
+        if (gCollisionTargetCaches[i].targetObjIndex == targetObjIndex) {
+            cache = &gCollisionTargetCaches[i];
+            break;
+        }
+    }
+    if (cache == nullptr) {
+        CollisionTargetCache fresh = { .targetObjIndex = targetObjIndex, .listsVersion = runner->objectListsVersion - 1, .sorted = nullptr };
+        arrput(gCollisionTargetCaches, fresh);
+        cache = &gCollisionTargetCaches[arrlen(gCollisionTargetCaches) - 1];
+    }
+    if (cache->listsVersion != runner->objectListsVersion) {
+        int32_t snapBase = Runner_pushInstancesOfObject(runner, targetObjIndex);
+        int32_t count = (int32_t) arrlen(runner->instanceSnapshots) - snapBase;
+        // The YoYo Runner sorts it by the object index THEN by the instanceId
+        qsort(runner->instanceSnapshots + snapBase, count, sizeof(Instance*), sortInstancesByObjectIndexThenInstanceIdAscending);
+        arrsetlen(cache->sorted, count);
+        if (count > 0) memcpy(cache->sorted, runner->instanceSnapshots + snapBase, (size_t) count * sizeof(Instance*));
+        cache->listsVersion = runner->objectListsVersion;
+        return snapBase;
+    }
+    int32_t base = (int32_t) arrlen(runner->instanceSnapshots);
+    int32_t count = (int32_t) arrlen(cache->sorted);
+    arrsetlen(runner->instanceSnapshots, base + count);
+    if (count > 0) memcpy(&runner->instanceSnapshots[base], cache->sorted, (size_t) count * sizeof(Instance*));
+    return base;
+}
+
 static void dispatchCollisionEvents(Runner* runner) {
     DataWin* dataWin = runner->dataWin;
     // Iterate only the objects that have any collision event in their parent chain.
@@ -3845,6 +3915,7 @@ static void dispatchCollisionEvents(Runner* runner) {
 
             InstanceBBox bboxSelf;
             Sprite* sprSelf;
+            SpatialGridRange selfRange = {0};
             bool selfDirty = true;
 
             FlattenedCollisionEventList* eventList = &runner->flattenedCollisionEvents[self->objectIndex];
@@ -3856,16 +3927,27 @@ static void dispatchCollisionEvents(Runner* runner) {
                     continue;
 
                 // Iterate only the descendant-inclusive list for the target object via a snapshot, so nested user code (collision handlers calling instance_exists, with (...), etc.) can push/pop their own snapshots above ours without corrupting this iteration.
-                int32_t snapBase = Runner_pushInstancesOfObject(runner, targetObjIndex);
+                int32_t snapBase = pushSortedInstancesOfObject(runner, targetObjIndex);
                 int32_t snapEnd = (int32_t) arrlen(runner->instanceSnapshots);
-
-                // The YoYo Runner sorts it by the object index THEN by the instanceId
-                qsort(runner->instanceSnapshots + snapBase, snapEnd - snapBase, sizeof(Instance*), sortInstancesByObjectIndexThenInstanceIdAscending);
 
                 for (int32_t snapIdx = snapBase; snapEnd > snapIdx; snapIdx++) {
                     Instance* other = runner->instanceSnapshots[snapIdx];
                     if (!other->active) continue;
                     if (other == self) continue;
+
+                    if (selfDirty) {
+                        bboxSelf = Collision_computeBBox(runner, self);
+                        sprSelf = Collision_getSprite(dataWin, self);
+                        selfDirty = false;
+                        if (bboxSelf.valid && runner->spatialGrid != nullptr) selfRange = SpatialGrid_computeCellRange(runner->spatialGrid, bboxSelf.left, bboxSelf.top, bboxSelf.right, bboxSelf.bottom);
+                    }
+                    // Broad phase: an instance whose spatial grid cells are current (filed in this room's grid, not moved
+                    // since) and share none with self's bounding box can't overlap it. Without this every instance of
+                    // an object with a collision event computed its bounding box against every target instance, every
+                    // step: 1300 RoboMine pellets (rm_a5c22) against the room's solids took 100 ms a step on the 3DS.
+                    if (bboxSelf.valid && runner->spatialGrid != nullptr && other->gridGeneration == runner->spatialGrid->generation && !other->spatialGridDirty &&
+                        !SpatialGrid_instanceOverlapsRange(other, selfRange))
+                        continue;
 
                     if (mostSpecificCollisionTarget(runner, self, other) != targetObjIndex)
                         continue;
@@ -3880,12 +3962,6 @@ static void dispatchCollisionEvents(Runner* runner) {
                                              (other->objectIndex == self->objectIndex && other->instanceId < self->instanceId)))
                         continue;
 
-                    // Compute bboxes
-                    if (selfDirty) {
-                        bboxSelf = Collision_computeBBox(runner, self);
-                        sprSelf = Collision_getSprite(dataWin, self);
-                        selfDirty = false;
-                    }
                     InstanceBBox bboxOther = Collision_computeBBox(runner, other);
 
 #ifdef ENABLE_VM_TRACING

@@ -16,6 +16,7 @@
 #include "n3ds_cached_file_system.h"
 #include "n3ds_input.h"
 #include "n3ds_am2r.h"
+#include "n3ds_hwtest.h"
 #include "n3ds_livemap.h"
 #include "n3ds_pause.h"
 #include "n3ds_platform_config.h"
@@ -30,6 +31,7 @@
 #include <ctype.h>
 #include <malloc.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,7 @@
 #define N3DS_C2D_MAX_OBJECTS 16384
 #define N3DS_TOP_SCREEN_W 400
 #define N3DS_TOP_SCREEN_H 240
+#define N3DS_MIN_APP_MEMORY_BYTES (96u * 1024u * 1024u)
 
 extern u32 __ctru_heap_size;
 
@@ -331,7 +334,7 @@ static void N3DS_preferGameScripts(VMContext* vm, DataWin* dataWin) {
 
 static char* chooseDataWinPath(void) {
     if (fileExists("romfs:/data.win")) return safeStrdup("romfs:/data.win");
-    return safeStrdup(N3DS_SD_DIR "data.win");
+    return safeStrdup(N3DS_GAME_DIR "data.win");
 }
 
 static void N3DSLoadingScreen_free(N3DSLoadingScreen* screen) {
@@ -494,6 +497,7 @@ static void N3DS_noopSetWindowSize(MAYBE_UNUSED int32_t width, MAYBE_UNUSED int3
 #endif
 static N3DSScreenMode gScreenMode = N3DS_DEFAULT_SCREEN_MODE;
 static bool gFrameskip = false;
+static bool gSkipping = false; // frameskip on and frames running late: two steps a drawn frame
 static int32_t gWindowW = N3DS_TOP_SCREEN_W;
 static int32_t gWindowH = N3DS_TOP_SCREEN_H;
 
@@ -524,7 +528,30 @@ void N3DS_setFpsCounter(bool on) {
 void N3DS_setFrameskip(bool on) {
     if (on == gFrameskip) return;
     gFrameskip = on;
-    logInfo("Frameskip: %s\n", on ? "on (30 fps, 2 steps a frame)" : "off");
+    gSkipping = false;
+    logInfo("Frameskip: %s\n", on ? "on (30 fps with 2 steps a frame while frames run late)" : "off");
+}
+
+// Frameskip only while it's needed. It starts when 3 of the last 6 frames were late, and stops after half a second in
+// which a frame of one step would have fitted with room to spare: the drawing, plus the longer of one step and the
+// GPU's work on the previous frame, which run beside each other.
+static void N3DS_judgeFrameskip(double frameMs, double stepMs, int32_t steps, double drawMs, double gpuMs) {
+    static uint32_t late;
+    static int32_t calm;
+    if (!gFrameskip || frameMs > 100.0) return; // a load isn't slowness
+    if (!gSkipping) {
+        late = ((late << 1) | (frameMs > 17.5 ? 1u : 0u)) & 0x3Fu;
+        if (__builtin_popcount(late) >= 3) {
+            gSkipping = true;
+            late = 0;
+            calm = 0;
+        }
+    } else {
+        double oneStep = stepMs / (double) steps;
+        double single = drawMs + (oneStep > gpuMs ? oneStep : gpuMs);
+        calm = single < 14.5 ? calm + 1 : 0;
+        if (calm >= 15) gSkipping = false;
+    }
 }
 
 N3DSScreenMode N3DS_getScreenMode(void) {
@@ -552,14 +579,17 @@ static void N3DS_logMemory(const char* when) {
 }
 
 // 3DS threads start with the VFP in "RunFast" with rounding toward zero (FPSCR 0x03C00000); a PC rounds to nearest
-// and keeps denormals. GameMaker games' movement and collision code leans on exact double arithmetic (fractional
+// (flush-to-zero stays on, see below). GameMaker games' movement and collision code leans on exact double arithmetic (fractional
 // speeds, floor() of positions, pixel-snapping loops), so round toward zero puts Samus a hair off where the game
 // expects her (47.9999 instead of 48) and she can slip into or through blocks while moving vertically. The game
 // runs on this thread only. Returns the FPSCR found, for the log.
 static uint32_t N3DS_useIeeeRounding(void) {
     uint32_t fpscr;
     __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
-    uint32_t ieee = fpscr & ~((3u << 22) | (1u << 24)); // round to nearest, no flush-to-zero
+    // Round to nearest. Flush-to-zero stays on: the VFP11 can't compute with denormals in hardware (it needs support
+    // code the 3DS doesn't have), so a denormal in Instance_computeSpeedFromComponents ended in an undefined
+    // instruction exception (Omega and Zeta Metroid fights).
+    uint32_t ieee = fpscr & ~(3u << 22);
     __asm__ volatile("vmsr fpscr, %0" : : "r"(ieee));
     return fpscr;
 }
@@ -574,9 +604,29 @@ static void N3DS_aptHook(APT_HookType hook, MAYBE_UNUSED void* param) {
     if (hook == APTHOOK_ONWAKEUP || hook == APTHOOK_ONRESTORE) gN3DSResumed = true;
 }
 
+// abort() (a failed allocation in safeMalloc/safeCalloc, e.g. out of memory) ends in libctru's exit, which frees the
+// heap while threads with their stacks on it still run: NDSP's faulted in ndspiReadChnState (Codeberg #5, at startup
+// on an Old 3DS), GSP's event thread in gspEventThreadMain, and the console showed "An exception occurred" instead of
+// the game closing. Stop both first. The FATAL line with the failed size and place is already in the log.
+static void N3DS_stopHeapThreads(void) {
+#ifdef N3DS_ENABLE_AUDIO
+    N3DSAudio_stopDsp();
+#endif
+    N3DSLog_close();
+    gfxExit();
+}
+
+static void N3DS_onAbort(MAYBE_UNUSED int sig) {
+    logError("Aborted: the game stops\n");
+    N3DS_stopHeapThreads();
+}
+
 int main(int argc, char** argv) {
     uint32_t startFpscr = N3DS_useIeeeRounding();
+    signal(SIGABRT, N3DS_onAbort);
+    N3DSHwtest_boot();
     gfxInitDefault();
+    N3DSHwtest_start();
     romfsInit();
     osSetSpeedupEnable(true);
     APT_SetAppCpuTimeLimit(30);
@@ -628,19 +678,30 @@ int main(int argc, char** argv) {
     // The game's files on the card are installed once (tools/n3ds/make_sd.sh); a build that needs newer ones says so.
     {
         int cardRev = -1;
-        FILE* revFile = fopen(N3DS_SD_DIR "sd_data_rev.txt", "r");
+        FILE* revFile = fopen(N3DS_GAME_DIR "sd_data_rev.txt", "r");
         if (revFile != NULL) {
             if (fscanf(revFile, "%d", &cardRev) != 1) cardRev = -1;
             fclose(revFile);
         }
-        if (cardRev != N3DS_SD_DATA_REV || !fileExists(dataWinPath)) {
+        // The game needs the New 3DS's 124 MB mode (app.rsf): about 60 MB of heap plus the linear heap. A title gets it
+        // only when started from the HOME Menu; started from another program (FBI right after installing) it runs
+        // in that program's 64 MB, like an Old 3DS, and an allocation failed at the title screen.
+        u32 appMemory = osGetMemRegionSize(MEMREGION_APPLICATION);
+        bool enoughMemory = appMemory >= N3DS_MIN_APP_MEMORY_BYTES;
+        if (!enoughMemory || cardRev != N3DS_SD_DATA_REV || !fileExists(dataWinPath)) {
             char message[128];
-            if (!fileExists(dataWinPath)) snprintf(message, sizeof(message), "No game files in %s. Press START.", N3DS_SD_DIR);
+            if (!enoughMemory && isNew3DS) snprintf(message, sizeof(message), "Only %lu MB of memory: start AM2R from the HOME Menu. Press START.", (unsigned long) (appMemory >> 20));
+            else if (!enoughMemory) snprintf(message, sizeof(message), "AM2R needs a New 3DS: an Old 3DS has too little memory. Press START.");
+            else if (!fileExists(dataWinPath)) snprintf(message, sizeof(message), "No game files in %s. Press START.", N3DS_GAME_DIR);
             else snprintf(message, sizeof(message), "Game files on the SD card are rev %d, this build needs rev %d. Press START.", cardRev, N3DS_SD_DATA_REV);
             logError("%s\n", message);
             N3DS_waitForStartExitScreen(&loadingScreen, message);
             N3DSLoadingScreen_free(&loadingScreen);
-            N3DSLog_close();
+            if (citroReady) {
+                C2D_Fini();
+                C3D_Fini();
+            }
+            N3DS_stopHeapThreads();
             return 1;
         }
     }
@@ -682,7 +743,11 @@ int main(int argc, char** argv) {
         logError("Failed to load %s\n", dataWinPath);
         N3DS_waitForStartExitScreen(&loadingScreen, "Failed to load data.win. Press START.");
         N3DSLoadingScreen_free(&loadingScreen);
-        N3DSLog_close();
+        if (citroReady) {
+            C2D_Fini();
+            C3D_Fini();
+        }
+        N3DS_stopHeapThreads();
         return 1;
     }
     Gen8* gen8 = &dataWin->gen8;
@@ -725,6 +790,9 @@ int main(int argc, char** argv) {
             if (hidKeysDown() & KEY_START) break;
             gspWaitForVBlank();
         }
+        // Runner_create started the audio: its NDSP thread must stop before the heap goes (see N3DS_onAbort).
+        audioSystem->vtable->destroy(audioSystem);
+        N3DS_stopHeapThreads();
         return 1;
     }
 
@@ -776,13 +844,14 @@ int main(int argc, char** argv) {
     double statsMaxFrameMs = 0.0;
 
     while (aptMainLoop() && !runner->shouldExit) {
+        if (!N3DSHwtest_frame()) break;
         // citro3d paces frames on VBlank at the room speed; a second sleep-based pacer here halved the rate whenever
         // the two drifted out of phase.
         double gameSpeed = Runner_getEffectiveGameSpeed(runner);
         if (gameSpeed <= 0.0 || gameSpeed > 60.0) gameSpeed = 60.0;
-        // Frameskip: two game steps per drawn frame, shown at half the room speed (30 fps for 60): the game keeps its
-        // speed and drawing costs half as much.
-        int32_t stepsPerFrame = gFrameskip ? 2 : 1;
+        // Frameskip, while frames run late: two game steps per drawn frame, shown at half the room speed (30 fps for 60):
+        // the game keeps its speed and drawing costs half as much.
+        int32_t stepsPerFrame = gSkipping ? 2 : 1;
         double frameRate = gameSpeed / (double) stepsPerFrame;
         if (frameRate != pacedSpeed) {
             C3D_FrameRate((float) frameRate);
@@ -819,7 +888,7 @@ int main(int argc, char** argv) {
         u64 stepStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_STEP);
-            Runner_step(runner);
+            if (!N3DSHwtest_frozen()) Runner_step(runner);
             N3DSAm2r_update();
         }
 #if defined(ENABLE_VM_GML_PROFILER) && !defined(N3DS_FRAME_PROFILER)
@@ -855,6 +924,7 @@ int main(int argc, char** argv) {
         double stepMs = (double) (svcGetSystemTick() - stepStartTick) * 1000.0 / (double) SYSCLOCK_ARM11;
         bool frameOpenedInStep = !frameOpenBeforeStep && N3DSRenderer_frameIsOpen();
         N3DSRenderer_frameGate();
+        N3DSHwtest_shotPoint();
         double waitMs = N3DSRenderer_frameWaitMs();
         double gpuMs = N3DSRenderer_frameGpuMs();
         if (frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
@@ -972,6 +1042,7 @@ int main(int argc, char** argv) {
             renderer->vtable->flush(renderer);
         }
         double roomChangeMs = N3DSProf_ms(svcGetSystemTick() - roomChangeStartTick);
+        N3DSHwtest_measure();
         N3DSRenderer_frameEnd();
         u64 gcStartTick = svcGetSystemTick();
 #ifdef N3DS_FRAME_PROFILER
@@ -999,6 +1070,8 @@ int main(int argc, char** argv) {
             [N3DS_FT_PREWARM] = N3DSProf_ms(gN3DSProfTicks[N3DS_PROF_PREWARM]),
         };
         N3DSDebugMonitor_tickFrame(&debugMonitor, frameTimes);
+        if (!roomChanged) N3DS_judgeFrameskip(frameTimes[N3DS_FT_FRAME], stepMs, stepsPerFrame, drawMs, gpuMs);
+        N3DSHwtest_frameTimes(stepMs, waitMs, drawMs, gpuMs, (double) gN3DSProfFlushes, (double) arrlen(runner->instances));
         if (frameTimes[N3DS_FT_FRAME] > statsMaxFrameMs) statsMaxFrameMs = frameTimes[N3DS_FT_FRAME];
         // The room's first frame (loading) is left out of its averages.
         if (!roomChanged) {
@@ -1011,6 +1084,12 @@ int main(int argc, char** argv) {
             roomStats.flushes += (double) gN3DSProfFlushes;
             roomStats.instances += (double) arrlen(runner->instances);
             if (frameTimes[N3DS_FT_FRAME] > roomStats.worstMs) roomStats.worstMs = frameTimes[N3DS_FT_FRAME];
+        }
+        if (N3DSHwtest_takeProfileRequest()) {
+#ifdef N3DS_FRAME_PROFILER
+            if (lastRoom != NULL) N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm);
+#endif
+            memset(&roomStats, 0, sizeof(roomStats));
         }
         // A frame over 25 ms (under 40 fps) is a hitch or a slowdown: say where it went (at most twice a second, so a
         // long stall doesn't turn into SD writes of its own).
@@ -1064,10 +1143,12 @@ int main(int argc, char** argv) {
                 N3DS_unimplDump("periodic");
             }
         }
+        N3DSHwtest_frameDone();
     }
 
     N3DS_unimplDump("exit");
     logInfo("Exiting\n");
+    N3DSHwtest_leaving();
     N3DSDebugMonitor_free(&debugMonitor);
     audioSystem->vtable->destroy(audioSystem);
     renderer->vtable->destroy(renderer);
@@ -1084,5 +1165,6 @@ int main(int argc, char** argv) {
     aptUnhook(&gN3DSAptCookie);
     romfsExit();
     gfxExit();
+    N3DSHwtest_exit();
     return 0;
 }

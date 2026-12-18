@@ -21,3 +21,5 @@ typedef struct Runner Runner;
 void N3DSAudio_prewarmRoom(AudioSystem* audio, Runner* runner);
 // Sound effects started so far (perf log).
 uint32_t N3DSAudio_effectsStarted(AudioSystem* audio);
+// Stops NDSP (its thread) if it runs. Before the program ends some other way than the audio system's destroy.
+void N3DSAudio_stopDsp(void);

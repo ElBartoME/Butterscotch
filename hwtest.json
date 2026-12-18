@@ -1,0 +1,11 @@
+{
+  "name": "am2r",
+  "description": "AM2R 3DS runner (test build: reads the game files in sdmc:/3ds/am2r/, writes only to sdmc:/3ds/hwtest/am2r/)",
+  "build": "bash tools/n3ds/build.sh build_hwtest -DN3DS_HWLINK={hwlink}",
+  "output": "build_hwtest/am2r.3dsx",
+  "elf": "build_hwtest/butterscotch.elf",
+  "source_paths": ["CMakeLists.txt", "cmake", "src", "tools/n3ds"],
+  "hang_s": 30,
+  "script_help": "<frames> <keys> (A+RIGHT, - for none); touch <frames> <x> <y> (bottom screen); waitroom <name prefix> [frames]; waitgame [frames] (Samus exists); goto <room>; showmap (every map cell explored); resetmax (GPU command words maximum); spawn <object> <x> <y>; place <x> <y> (Samus); setvar <object> <var> <value>; setglobal <name> <index|-1> <value>; getglobal <name> <index|-1>; fillglobal <name> <from> <to> <value>; userevent <object> <n>; dump <object>; god 0|1 (energy stays full); destroy <object> (its first instance); freeze 0|1 (draw without stepping); mark / report <label> (frame times over that stretch, in the log); cull <object> (destroyed after every step; cull none clears); pacing 0|1 (late frames start at once; 0 = wait for the next vblank as before); frameskip 0|1 (the Options toggle: two steps per drawn frame); clusters 1-4 (Serris charge bubbles per instance, 1 = off); natives 0|1 (the C rewrites of game scripts); profile (frame profiler totals since the last one, N3DS_FRAME_PROFILER builds)",
+  "benches": {}
+}

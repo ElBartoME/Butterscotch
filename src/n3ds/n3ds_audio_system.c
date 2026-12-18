@@ -61,8 +61,8 @@
 #define N3DS_FORCE_PCM_BCWAV_PLAYBACK 0
 #define N3DS_ROMFS_AUDIO_BASE "romfs:/audio"
 #define N3DS_ROMFS_MUSIC_BASE "romfs:/"
-#define N3DS_SDMC_AUDIO_BASE N3DS_SD_DIR "audio"
-#define N3DS_SDMC_MUSIC_BASE N3DS_SD_DIR "audio"
+#define N3DS_SDMC_AUDIO_BASE N3DS_GAME_DIR "audio"
+#define N3DS_SDMC_MUSIC_BASE N3DS_GAME_DIR "audio"
 #define N3DS_MAX_MISSING_AUDIO_PATHS 512
 #define N3DS_SOUND_BANK_MAGIC 0x314B4253u /* SBK1 */
 #define N3DS_SOUND_BANK_VERSION_BCWAV 1u
@@ -777,8 +777,8 @@ static bool N3DSAudio_soundLooksLikeMusic(const Sound* sound) {
 static bool N3DSAudio_pathLooksLikeBundledMusic(const char* path) {
     if (path == NULL) return false;
     if (N3DSAudio_pathStartsWith(path, "romfs:/audio/")) return false;
-    if (N3DSAudio_pathStartsWith(path, N3DS_SD_DIR "audio/")) return false;
-    return N3DSAudio_pathStartsWith(path, "romfs:/") || N3DSAudio_pathStartsWith(path, N3DS_SD_DIR);
+    if (N3DSAudio_pathStartsWith(path, N3DS_GAME_DIR "audio/")) return false;
+    return N3DSAudio_pathStartsWith(path, "romfs:/") || N3DSAudio_pathStartsWith(path, N3DS_GAME_DIR);
 }
 
 static bool N3DSAudio_extractBaseNameNoExt(const char* value, char* out, size_t outSize) {
@@ -2908,6 +2908,16 @@ static bool N3DSAudio_startFileStreamPlayback(
     return N3DSAudio_primeStream(inst);
 }
 
+// NDSP's thread has a 4 KB stack on the heap and wakes on every DSP interrupt: it must stop before libctru frees the
+// heap on the way out (see N3DSAudio_stopDsp).
+static bool gN3DSNdspRunning = false;
+
+void N3DSAudio_stopDsp(void) {
+    if (!gN3DSNdspRunning) return;
+    gN3DSNdspRunning = false;
+    ndspExit();
+}
+
 static void N3DSAudio_init(AudioSystem* base, DataWin* dataWin, FileSystem* fileSystem) {
     N3DSAudio_listAudioDir();
     N3DSAudioSystem* audio = (N3DSAudioSystem*) base;
@@ -2939,6 +2949,7 @@ static void N3DSAudio_init(AudioSystem* base, DataWin* dataWin, FileSystem* file
     N3DSAudio_loadPackedSoundBank(audio);
 
     Result ndspResult = ndspInit();
+    gN3DSNdspRunning = R_SUCCEEDED(ndspResult);
     if (R_FAILED(ndspResult)) {
         logError("N3DS audio: ndspInit failed (0x%08lx): no sound. Real consoles need sdmc:/3ds/dspfirm.cdc (dump it with DSP1).\n", (unsigned long) ndspResult);
     }
@@ -3041,7 +3052,7 @@ static void N3DSAudio_destroy(AudioSystem* base) {
     free(audio->cachedSounds);
     free(audio->packedSoundBankEntries);
     if (audio->packedSoundBankData != NULL) linearFree(audio->packedSoundBankData);
-    ndspExit();
+    N3DSAudio_stopDsp();
     free(audio->base.audioGroups);
     free(audio);
 

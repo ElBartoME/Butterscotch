@@ -1,6 +1,7 @@
 #include "n3ds_am2r_native.h"
 
 #include "n3ds_gml.h"
+#include "n3ds_mapbatch.h"
 
 #include "../instance.h"
 #include "../int_rvalue_hashmap.h"
@@ -13,6 +14,7 @@
 #include <stb/ds/stb_ds.h>
 #include <math.h>
 #include <string.h>
+#include <3ds.h>
 
 // Each native below follows the game's bytecode instruction for instruction (the disassembly it was written from is
 // quoted in its comment where the order matters): the same values read, the same variables written (with the same
@@ -179,7 +181,7 @@ static RValue callOriginal(int32_t code, RValue* args, int32_t argCount) {
 
 static int32_t gCode_approximatelyZero = -1, gCode_calculateCollisionBounds = -1, gCode_isCollisionLeft = -1,
     gCode_isCollisionRight = -1, gCode_isCollisionTop = -1, gCode_isCollisionBottom = -1,
-    gCode_isCollisionRectangle = -1, gCode_string_split = -1, gCode_draw_mapblock = -1, gCode_draw_gui_map = -1;
+    gCode_isCollisionRectangle = -1, gCode_string_split = -1, gCode_draw_mapblock = -1, gCode_draw_surface_map = -1, gCode_draw_gui_map = -1;
 
 // approximatelyZero(v): return argument0 > -0.1 && argument0 < 0.1.
 static RValue native_approximatelyZero(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
@@ -319,14 +321,25 @@ static RValue native_string_split(VMContext* ctx, RValue* args, int32_t argCount
     return RValue_makeOwnedString(out);
 }
 
+static bool gMapBatching = false; // inside draw_surface_map: the cells' sprites are grouped (n3ds_mapbatch.h)
+
+static void mapDrawBatched(MAYBE_UNUSED void* user, int32_t sprite, int32_t frame, float x, float y) {
+    drawSprite(sprite, frame, x, y);
+}
+
+static void mapSprite(N3DSMapLayer layer, GMLReal cellY, int32_t sprite, int32_t frame, GMLReal x, GMLReal y) {
+    if (gMapBatching) N3DSMapBatch_add(layer, (float) cellY, sprite, frame, (float) x, (float) y);
+    else drawSprite(sprite, frame, x, y);
+}
+
 // draw_mapblock(x, y, c1, c2, c3, c4, c5, c6, explored, c7): one cell of the HUD map, from its 7 map characters.
 static void mapBlock(GMLReal x, GMLReal y, const char* c[10], GMLReal dm) {
     if (gmlCmp(dm, 0) <= 0) return;
     // argument6 (c5): the cell's base, sprite 492.
-    if (strcmp(c[6], "1") == 0) drawSprite(492, 0, x, y);
-    else if (strcmp(c[6], "2") == 0) drawSprite(492, 1, x, y);
-    else if (strcmp(c[6], "3") == 0) drawSprite(492, 2, x, y);
-    else if (strcmp(c[6], "4") == 0) drawSprite(492, 3, x, y);
+    if (strcmp(c[6], "1") == 0) mapSprite(N3DS_MAP_BASE, y, 492, 0, x, y);
+    else if (strcmp(c[6], "2") == 0) mapSprite(N3DS_MAP_BASE, y, 492, 1, x, y);
+    else if (strcmp(c[6], "3") == 0) mapSprite(N3DS_MAP_BASE, y, 492, 2, x, y);
+    else if (strcmp(c[6], "4") == 0) mapSprite(N3DS_MAP_BASE, y, 492, 3, x, y);
     // argument9 (c7): the room shape, sprite 498 frames "1".."9", "A".."Z", "a".."h".
     const char* s9 = c[9];
     if (s9[0] != '\0' && s9[1] == '\0') {
@@ -335,35 +348,35 @@ static void mapBlock(GMLReal x, GMLReal y, const char* c[10], GMLReal dm) {
         if (ch >= '1' && ch <= '9') frame = ch - '1';
         else if (ch >= 'A' && ch <= 'Z') frame = 9 + (ch - 'A');
         else if (ch >= 'a' && ch <= 'h') frame = 35 + (ch - 'a');
-        if (frame >= 0) drawSprite(498, frame, x, y);
+        if (frame >= 0) mapSprite(N3DS_MAP_CORNER, y, 498, frame, x, y);
     }
     // Walls and doors: argument2 (top), argument4 (bottom), argument5 (left), argument3 (right).
-    if (strcmp(c[2], "1") == 0) drawSprite(493, 0, x, y);
-    if (strcmp(c[4], "1") == 0) drawSprite(493, 0, x, y + 7);
-    if (strcmp(c[5], "1") == 0) drawSprite(494, 0, x, y);
-    if (strcmp(c[3], "1") == 0) drawSprite(494, 0, x + 7, y);
-    if (strcmp(c[2], "2") == 0) drawSprite(495, 0, x, y);
-    if (strcmp(c[4], "2") == 0) drawSprite(495, 0, x, y + 7);
-    if (strcmp(c[5], "2") == 0) drawSprite(496, 0, x, y);
-    if (strcmp(c[3], "2") == 0) drawSprite(496, 0, x + 7, y);
+    if (strcmp(c[2], "1") == 0) mapSprite(N3DS_MAP_WALL, y, 493, 0, x, y);
+    if (strcmp(c[4], "1") == 0) mapSprite(N3DS_MAP_WALL, y, 493, 0, x, y + 7);
+    if (strcmp(c[5], "1") == 0) mapSprite(N3DS_MAP_WALL, y, 494, 0, x, y);
+    if (strcmp(c[3], "1") == 0) mapSprite(N3DS_MAP_WALL, y, 494, 0, x + 7, y);
+    if (strcmp(c[2], "2") == 0) mapSprite(N3DS_MAP_WALL, y, 495, 0, x, y);
+    if (strcmp(c[4], "2") == 0) mapSprite(N3DS_MAP_WALL, y, 495, 0, x, y + 7);
+    if (strcmp(c[5], "2") == 0) mapSprite(N3DS_MAP_WALL, y, 496, 0, x, y);
+    if (strcmp(c[3], "2") == 0) mapSprite(N3DS_MAP_WALL, y, 496, 0, x + 7, y);
     // argument7 (c6): the room's item / marker, sprite 491.
     const char* s7 = c[7];
-    if (strcmp(s7, "1") == 0) drawSprite(491, 0, x, y);
-    if (strcmp(s7, "2") == 0) drawSprite(491, 1, x, y);
-    if (strcmp(s7, "3") == 0 && gmlCmp(dm, 1) == 0) drawSprite(491, 2, x, y);
-    if (strcmp(s7, "3") == 0 && gmlCmp(dm, 2) == 0) drawSprite(491, 5, x, y);
-    if (strcmp(s7, "4") == 0 && gmlCmp(dm, 1) == 0) drawSprite(491, 2, x, y);
-    if (strcmp(s7, "4") == 0 && gmlCmp(dm, 2) == 0) drawSprite(491, 3, x, y);
-    if (strcmp(s7, "5") == 0) drawSprite(491, 4, x, y);
-    if (strcmp(s7, "U") == 0) drawSprite(491, 8, x, y);
-    if (strcmp(s7, "D") == 0) drawSprite(491, 9, x, y);
-    if (strcmp(s7, "L") == 0) drawSprite(491, 10, x, y);
-    if (strcmp(s7, "R") == 0) drawSprite(491, 11, x, y);
-    if (strcmp(s7, "H") == 0) drawSprite(491, 12, x, y);
-    if (strcmp(s7, "V") == 0) drawSprite(491, 13, x, y);
-    if (strcmp(s7, "C") == 0) drawSprite(491, 14, x, y);
-    if (gmlCmp(dm, 10) == 0) drawSprite(491, 6, x, y);
-    if (gmlCmp(dm, 11) == 0) drawSprite(491, 7, x, y);
+    if (strcmp(s7, "1") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 0, x, y);
+    if (strcmp(s7, "2") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 1, x, y);
+    if (strcmp(s7, "3") == 0 && gmlCmp(dm, 1) == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 2, x, y);
+    if (strcmp(s7, "3") == 0 && gmlCmp(dm, 2) == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 5, x, y);
+    if (strcmp(s7, "4") == 0 && gmlCmp(dm, 1) == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 2, x, y);
+    if (strcmp(s7, "4") == 0 && gmlCmp(dm, 2) == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 3, x, y);
+    if (strcmp(s7, "5") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 4, x, y);
+    if (strcmp(s7, "U") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 8, x, y);
+    if (strcmp(s7, "D") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 9, x, y);
+    if (strcmp(s7, "L") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 10, x, y);
+    if (strcmp(s7, "R") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 11, x, y);
+    if (strcmp(s7, "H") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 12, x, y);
+    if (strcmp(s7, "V") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 13, x, y);
+    if (strcmp(s7, "C") == 0) mapSprite(N3DS_MAP_SPECIAL, y, 491, 14, x, y);
+    if (gmlCmp(dm, 10) == 0) mapSprite(N3DS_MAP_EXPLORED_MARK, y, 491, 6, x, y);
+    if (gmlCmp(dm, 11) == 0) mapSprite(N3DS_MAP_EXPLORED_MARK, y, 491, 7, x, y);
 }
 
 static RValue native_draw_mapblock(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
@@ -378,6 +391,17 @@ static RValue native_draw_mapblock(MAYBE_UNUSED VMContext* ctx, RValue* args, in
     if (!ok) return callOriginal(gCode_draw_mapblock, args, argCount);
     mapBlock(x, y, c, dm);
     return R(0.0);
+}
+
+// draw_surface_map(): the pause screen's whole map, drawn into its surface in one frame (map_draw_01..17, each cell
+// through draw_map_surf and draw_mapblock). The game's code runs; the cells' sprites are collected and drawn by row.
+static RValue native_draw_surface_map(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    N3DSMapBatch_begin(mapDrawBatched, NULL);
+    gMapBatching = true;
+    RValue result = callOriginal(gCode_draw_surface_map, args, argCount);
+    gMapBatching = false;
+    N3DSMapBatch_end();
+    return result;
 }
 
 // The cell offsets draw_gui_map uses for map cells m1..m15 (x, y from its arguments).
@@ -447,6 +471,7 @@ static RValue native_draw_gui_map(VMContext* ctx, RValue* args, int32_t argCount
 }
 
 #include "n3ds_am2r_native_hud.inc"
+#include "n3ds_am2r_native_fx.inc"
 
 // ===[ Events ]===
 
@@ -519,6 +544,13 @@ static NativeEntry gEntries[] = {
     { "gml_Object_oEnemy_Draw_0", NULL, native_oEnemy_Draw_0, 0, -1, false },
     { "draw_gui", native_draw_gui, NULL, 0, -1, false },
     { "gml_Object_oLightEngine_Other_11", NULL, native_oLightEngine_Other_11, 0, -1, false },
+    { "draw_surface_map", native_draw_surface_map, NULL, 0, -1, false },
+    { "gml_Object_oLBubble_Step_0", NULL, native_oLBubble_Step_0, 0, -1, false },
+    { "gml_Object_oLBubble_Step_1", NULL, native_oLBubble_Step_1, 0, -1, false },
+    { "gml_Object_oFXTrail_Step_0", NULL, native_oFXTrail_Step_0, 0, -1, false },
+    { "gml_Object_oFXTrail_Draw_0", NULL, native_oFXTrail_Draw_0, 0, -1, false },
+    { "gml_Object_oErisSegment_Draw_0", NULL, native_oErisSegment_Draw_0, 0, -1, false },
+    { "gml_Object_oWaterFXV2_Draw_0", NULL, native_oWaterFXV2_Draw_0, 0, -1, false },
 };
 #define N_ENTRIES ((int32_t) (sizeof(gEntries) / sizeof(gEntries[0])))
 
@@ -542,10 +574,15 @@ static int32_t codeIndexByName(const char* name) {
     return -1;
 }
 
+// The pause map's natives are a crash fix rather than a speed-up: they stay on with "Fast scripts" off.
+static bool alwaysOn(const NativeEntry* e) {
+    return e->script == native_draw_mapblock || e->script == native_draw_surface_map;
+}
+
 static void install(bool on) {
     for (ptrdiff_t k = 0; k < arrlen(N.hooks); k++) {
         NativeEntry* e = &gEntries[N.hooks[k].entry];
-        N.vm->funcCallCache[N.hooks[k].funcIndex].builtin = on ? (void*) e->script : N.hooks[k].original;
+        N.vm->funcCallCache[N.hooks[k].funcIndex].builtin = on || alwaysOn(e) ? (void*) e->script : N.hooks[k].original;
     }
     N.runner->nativeEventCode = on ? N.events : NULL;
 }
@@ -609,7 +646,8 @@ void N3DSAm2rNative_init(Runner* runner) {
     b_image_blend = VMBuiltins_resolveBuiltinVarId("image_blend");
     b_view_xview = VMBuiltins_resolveBuiltinVarId("view_xview");
     b_view_yview = VMBuiltins_resolveBuiltinVarId("view_yview");
-    if (N.objSolid < 0 || N.objControl < 0 || N.collisionLine == NULL || N.drawSprite == NULL || N.drawSpriteExt == NULL ||
+    bool fxOk = fxInit();
+    if (!fxOk || N.objSolid < 0 || N.objControl < 0 || N.collisionLine == NULL || N.drawSprite == NULL || N.drawSpriteExt == NULL ||
         N.drawBackground == NULL || N.drawSetBlendMode == NULL || N.drawSetColourWriteEnable == NULL || N.random == NULL ||
         N.drawText == NULL || N.drawTextColor == NULL || N.drawSetFont == NULL || N.drawSetAlpha == NULL ||
         N.drawSetColor == NULL || N.string == NULL || N.makeColorRgb == NULL || N.makeColorHsv == NULL ||
@@ -641,7 +679,8 @@ void N3DSAm2rNative_init(Runner* runner) {
         if (e->code < 0) continue;
         uint32_t hash = codeHash(e->code);
         uint32_t expected = N3DSAm2rNative_expectedHash(e->name);
-        e->matches = expected != 0 && hash == expected;
+        // draw_surface_map only wraps the game's code, whatever it is: no bytecode to match.
+        e->matches = e->script == native_draw_surface_map || (expected != 0 && hash == expected);
         if (!e->matches) {
             logInfo("AM2R natives: %s left to the game's code (bytecode %08lx, written for %08lx)\n", e->name,
                 (unsigned long) hash, (unsigned long) expected);
@@ -671,6 +710,7 @@ void N3DSAm2rNative_init(Runner* runner) {
     gCode_draw_mapblock = gEntries[8].code;
     gCode_draw_gui_map = gEntries[9].code;
     gCode_draw_gui = gEntries[12].code;
+    gCode_draw_surface_map = N3DSGml_scriptIndex("draw_surface_map");
     gCode_gui_health = N3DSGml_scriptIndex("gui_health");
     gCode_to_string_lz = N3DSGml_scriptIndex("to_string_lz");
     if (gCode_gui_health < 0 || gCode_to_string_lz < 0) {
@@ -685,6 +725,16 @@ void N3DSAm2rNative_init(Runner* runner) {
     install(N.enabled);
 }
 
+static bool gLightingOn = true;
+
+void N3DSAm2rNative_setLighting(bool on) {
+    gLightingOn = on;
+}
+
+bool N3DSAm2rNative_lighting(void) {
+    return gLightingOn;
+}
+
 void N3DSAm2rNative_setEnabled(bool enabled) {
     N.enabled = enabled;
     if (N.initialised) install(enabled);
@@ -696,4 +746,27 @@ bool N3DSAm2rNative_enabled(void) {
 
 int32_t N3DSAm2rNative_available(void) {
     return N.available;
+}
+
+bool N3DSAm2rNative_rippleReady(void) {
+    if (!N.initialised || !N.enabled) return false;
+    for (int32_t k = 0; k < N_ENTRIES; k++) {
+        if (gEntries[k].event == native_oWaterFXV2_Draw_0) return gEntries[k].matches;
+    }
+    return false;
+}
+
+bool N3DSAm2rNative_drawCluster(Runner* runner, Instance* inst) {
+    uint32_t mark = inst->imageBlend >> 24;
+    if (mark == 0 || !N.initialised || inst->objectIndex != gObjLBubble || runner->renderer == NULL) return false;
+    if (gClusterSize <= 1 || inst->spriteIndex < 0 || !clusterSurface(runner, inst->spriteIndex)) return false;
+    int32_t variant = (int32_t) ((mark - 1) % CLUSTER_VARIANTS);
+    runner->renderer->vtable->drawSurface(runner->renderer, gClusterSurf, variant * CLUSTER_CELL, 0, CLUSTER_CELL,
+        CLUSTER_CELL, (float) inst->x - CLUSTER_CELL / 2, (float) inst->y - CLUSTER_CELL / 2, 1.0f, 1.0f, 0.0f, 0xFFFFFF,
+        (float) inst->imageAlpha);
+    return true;
+}
+
+void N3DSAm2rNative_setClusterSize(int32_t size) {
+    gClusterSize = size < 1 ? 1 : size > CLUSTER_MAX ? CLUSTER_MAX : size;
 }

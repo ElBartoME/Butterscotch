@@ -15,7 +15,8 @@ typedef enum {
 N3DSScreenMode N3DS_getScreenMode(void);
 void N3DS_setScreenMode(N3DSScreenMode mode);
 
-// Frameskip: two game steps per drawn frame (30 fps for a 60-step room), so the game keeps its speed.
+// Frameskip: while frames run late, two game steps per drawn frame (30 fps for a 60-step room), so the game keeps
+// its speed.
 bool N3DS_getFrameskip(void);
 void N3DS_setFrameskip(bool on);
 

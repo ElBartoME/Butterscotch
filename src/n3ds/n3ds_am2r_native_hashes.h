@@ -22,6 +22,12 @@ static uint32_t N3DSAm2rNative_expectedHash(const char* name) {
         { "gml_Object_oEnemy_Draw_0", 0x900b9ce8 },
         { "draw_gui", 0xcd167e8f },
         { "gml_Object_oLightEngine_Other_11", 0x5752b1d6 },
+        { "gml_Object_oLBubble_Step_0", 0xc7c9cc08 },
+        { "gml_Object_oLBubble_Step_1", 0xb3400315 },
+        { "gml_Object_oFXTrail_Step_0", 0x1f8b308a },
+        { "gml_Object_oFXTrail_Draw_0", 0x59ad3a01 },
+        { "gml_Object_oErisSegment_Draw_0", 0x914ebc7b },
+        { "gml_Object_oWaterFXV2_Draw_0", 0xd53d8f59 },
     };
     for (size_t k = 0; k < sizeof(kHashes) / sizeof(kHashes[0]); k++) {
         if (strcmp(kHashes[k].name, name) == 0) return kHashes[k].hash;

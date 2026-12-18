@@ -4,6 +4,9 @@
 #include <3ds.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef N3DS_HWTEST
+#include "hwtarget.h"
+#endif
 
 // platformLog for the 3DS: N3DS_SD_DIR "log.txt", each line stamped with seconds since start.
 // Also sent to svcOutputDebugString (shown by Azahar / GDB).
@@ -95,6 +98,9 @@ void platformLog(const logType type, const char* format, va_list va) {
     buffer[sizeof(buffer) - 1] = '\0';
 
     svcOutputDebugString(buffer, (s32) strlen(buffer));
+#ifdef N3DS_HWTEST
+    hwtLog(buffer);
+#endif
     if (gLogFile != NULL) {
         if (gAtLineStart) fprintf(gLogFile, "[%8.3f] ", (double) (osGetTime() - gLogStartMs) / 1000.0);
         fputs(buffer, gLogFile);

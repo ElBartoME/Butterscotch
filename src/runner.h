@@ -741,6 +741,8 @@ struct Runner {
     Instance** instanceSnapshots;
     SpatialGrid* spatialGrid;
     uint32_t collisionQueryCounter;
+    // Bumped whenever an instance joins or leaves the per-object lists (collision dispatch caches sorted copies of them).
+    uint32_t objectListsVersion;
     int32_t pendingRoom;  // -1 = none
     // The current room's tiles as it was entered (non-persistent rooms): tile_delete/tile_add/... change the room's
     // own tile list, and a room that isn't persistent starts over with its original tiles every time it's entered.

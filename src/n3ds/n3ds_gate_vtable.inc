@@ -2,6 +2,24 @@
 
 static const RendererVtable* gGateReal;
 
+// surface_copy calls made while no frame was open, in order; made as soon as one is (N3DSGate_runDeferred).
+#define N3DS_DEFERRED_COPIES 8
+static struct {
+    Renderer* renderer;
+    int32_t dest, destX, destY, src, srcX, srcY, srcW, srcH;
+    bool part;
+} gDeferredCopies[N3DS_DEFERRED_COPIES];
+static int32_t gDeferredCount;
+
+static void N3DSGate_runDeferred(void) {
+    for (int32_t i = 0; i < gDeferredCount; i++) {
+        gGateReal->surfaceCopy(gDeferredCopies[i].renderer, gDeferredCopies[i].dest, gDeferredCopies[i].destX,
+            gDeferredCopies[i].destY, gDeferredCopies[i].src, gDeferredCopies[i].srcX, gDeferredCopies[i].srcY,
+            gDeferredCopies[i].srcW, gDeferredCopies[i].srcH, gDeferredCopies[i].part);
+    }
+    gDeferredCount = 0;
+}
+
 static void N3DSGate_beginFrame(Renderer* renderer, int32_t gameW, int32_t gameH, int32_t windowW, int32_t windowH) {
     N3DSRenderer_frameGate();
     gGateReal->beginFrame(renderer, gameW, gameH, windowW, windowH);
@@ -107,6 +125,7 @@ static void N3DSGate_drawVertexBuffer(Renderer* renderer, VertexBuffer* buffer, 
     gGateReal->drawVertexBuffer(renderer, buffer, primitive, texture, offset, count);
 }
 static void N3DSGate_flush(Renderer* renderer) {
+    if (gPaceLate && !N3DSRenderer_frameIsOpen()) return;
     N3DSRenderer_frameGate();
     gGateReal->flush(renderer);
 }
@@ -195,6 +214,20 @@ static void N3DSGate_surfaceFree(Renderer* renderer, int32_t surfaceID) {
     gGateReal->surfaceFree(renderer, surfaceID);
 }
 static void N3DSGate_surfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY, int32_t srcSurfaceID, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, bool part) {
+    if (gPaceLate && !N3DSRenderer_frameIsOpen() && gDeferredCount < N3DS_DEFERRED_COPIES) {
+        int32_t i = gDeferredCount++;
+        gDeferredCopies[i].renderer = renderer;
+        gDeferredCopies[i].dest = destSurfaceID;
+        gDeferredCopies[i].destX = destX;
+        gDeferredCopies[i].destY = destY;
+        gDeferredCopies[i].src = srcSurfaceID;
+        gDeferredCopies[i].srcX = srcX;
+        gDeferredCopies[i].srcY = srcY;
+        gDeferredCopies[i].srcW = srcW;
+        gDeferredCopies[i].srcH = srcH;
+        gDeferredCopies[i].part = part;
+        return;
+    }
     N3DSRenderer_frameGate();
     gGateReal->surfaceCopy(renderer, destSurfaceID, destX, destY, srcSurfaceID, srcX, srcY, srcW, srcH, part);
 }

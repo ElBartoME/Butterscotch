@@ -1,6 +1,7 @@
 #include "n3ds_input.h"
 #include "../random.h"
 #include "n3ds_gml.h"
+#include "n3ds_hwtest.h"
 #include "n3ds_platform_config.h"
 
 #include "../log.h"
@@ -311,6 +312,7 @@ u32 N3DSInput_update(Runner* runner) {
             held |= KEY_TOUCH;
         }
     }
+    N3DSHwtest_input(runner, &held, &gTouchHeld, &gTouchX, &gTouchY);
     held = N3DSInput_filterChord(held);
     circlePosition circle, cstick;
     hidCircleRead(&circle);

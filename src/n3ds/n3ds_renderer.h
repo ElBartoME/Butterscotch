@@ -49,6 +49,7 @@ void N3DSRenderer_importReadAhead(Renderer* renderer);
 // The frame gate (see n3ds_renderer.c): frameGate opens the GPU frame if it isn't open (C3D_FrameBegin: waits for the
 // previous frame and the vblank); frameEnd submits it.
 void N3DSRenderer_frameGate(void);
+void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (comparisons)
 void N3DSRenderer_frameEnd(void);
 bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);

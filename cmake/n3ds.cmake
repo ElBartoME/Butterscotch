@@ -24,7 +24,18 @@ set(N3DS_TOOLS_DIR "/root/kfx/3ds-prefix/bin" CACHE PATH "Where makerom and bann
 add_compile_definitions(PLATFORM_N3DS)
 string(TOUPPER "${N3DS_SCREEN_MODE}" _n3ds_screen_mode)
 target_compile_definitions(butterscotch PRIVATE N3DS_DEFAULT_SCREEN_MODE=N3DS_SCREEN_${_n3ds_screen_mode})
-target_compile_definitions(butterscotch PRIVATE N3DS_SD_DIR="sdmc:/3ds/${N3DS_SD_FOLDER}/")
+# A hardware test build (ctr-hwtest: pass its checkout) reads the game's files from the folder above and writes only to
+# sdmc:/3ds/hwtest/<folder>/. Never for a release: it opens a network port.
+set(N3DS_HWLINK "" CACHE PATH "ctr-hwtest checkout: build a hardware test program")
+if(N3DS_HWLINK)
+    target_compile_definitions(butterscotch PRIVATE N3DS_HWTEST N3DS_GAME_DIR="sdmc:/3ds/${N3DS_SD_FOLDER}/"
+        N3DS_SD_DIR="sdmc:/3ds/hwtest/${N3DS_SD_FOLDER}/")
+    target_include_directories(butterscotch PRIVATE "${N3DS_HWLINK}/console" "${N3DS_HWLINK}/out/include")
+    target_link_options(butterscotch PRIVATE -Wl,--wrap=svcBreak,--wrap=abort)
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/src/n3ds/n3ds_hwtest.c" PROPERTIES COMPILE_OPTIONS "-fno-lto")
+else()
+    target_compile_definitions(butterscotch PRIVATE N3DS_SD_DIR="sdmc:/3ds/${N3DS_SD_FOLDER}/")
+endif()
 # Revision of the SD card data this build expects (tools/n3ds/make_sd.sh writes it to the card). Raise it when a
 # build needs regenerated card data (e.g. a new gfx/ format); an older card then gets a clear message at startup.
 file(STRINGS "${CMAKE_SOURCE_DIR}/tools/n3ds/sd_data_rev.txt" N3DS_SD_DATA_REV REGEX "^[0-9]+$" LIMIT_COUNT 1)
@@ -113,7 +124,21 @@ execute_process(COMMAND git rev-list --count HEAD WORKING_DIRECTORY "${CMAKE_SOU
 if(_n3ds_git_result EQUAL 0 AND _n3ds_commit_count MATCHES "^[0-9]+$")
     math(EXPR N3DS_TITLE_VERSION "${_n3ds_commit_count} % 65536")
 endif()
-message(STATUS "n3ds: title version ${N3DS_TITLE_VERSION}")
+# makerom 0.19 loses the middle part of a title version (6, 6 and 4 bits), with -ver as with -minor: its app version
+# macro VER_MINOR hides the index of the same name. The versions went back to a lower number every 16 commits and the
+# console refused the newer build (d8e08027). So the number is made of the outer two parts only, counted from 2000 so
+# it is above every version already released. That lasts until commit 3023.
+math(EXPR _n3ds_ver_step "${N3DS_TITLE_VERSION} - 2000")
+if(_n3ds_ver_step LESS 0)
+    set(_n3ds_ver_step 0)
+elseif(_n3ds_ver_step GREATER 1023)
+    message(WARNING "n3ds: out of title versions; this .cia will not install over newer ones")
+    set(_n3ds_ver_step 1023)
+endif()
+math(EXPR _n3ds_ver_major "${_n3ds_ver_step} / 16")
+math(EXPR _n3ds_ver_micro "${_n3ds_ver_step} % 16")
+math(EXPR _n3ds_installed_version "${_n3ds_ver_major} * 1024 + ${_n3ds_ver_micro}")
+message(STATUS "n3ds: commit ${N3DS_TITLE_VERSION}, title version ${_n3ds_installed_version}")
 find_program(N3DS_BANNERTOOL bannertool HINTS "${N3DS_TOOLS_DIR}")
 if(N3DS_MAKEROM)
     set(_n3ds_banner_args "")
@@ -130,7 +155,7 @@ if(N3DS_MAKEROM)
         COMMAND "${N3DS_MAKEROM}" -f cia -o ${N3DS_OUTPUT_NAME}.cia -target t -exefslogo
                 -elf "$<TARGET_FILE:butterscotch>"
                 -rsf "${CMAKE_SOURCE_DIR}/res/n3ds/app.rsf"
-                -icon "${N3DS_SMDH_FILE}" ${_n3ds_banner_args} -ver ${N3DS_TITLE_VERSION}
+                -icon "${N3DS_SMDH_FILE}" ${_n3ds_banner_args} -major ${_n3ds_ver_major} -micro ${_n3ds_ver_micro}
                 "-DAPP_TITLE=${N3DS_APP_NAME}" "-DAPP_PRODUCT_CODE=${N3DS_PRODUCT_CODE}"
                 "-DAPP_UNIQUE_ID=${N3DS_UNIQUE_ID}" "-DAPP_ROMFS=${N3DS_ROMFS_DIR}"
         DEPENDS butterscotch butterscotch_3dsx ${_n3ds_banner_deps} "${CMAKE_SOURCE_DIR}/res/n3ds/app.rsf"

@@ -1,6 +1,7 @@
 #include "n3ds_livemap.h"
 
 #include "n3ds_gml.h"
+#include "n3ds_mapbatch.h"
 #include "n3ds_renderer.h"
 
 #include "../gml_array.h"
@@ -124,22 +125,26 @@ static int32_t N3DSLiveMap_cornerFrame(char c) {
     return -1;
 }
 
-// draw_mapblock, for one cell.
+static void N3DSLiveMap_batched(MAYBE_UNUSED void* user, int32_t sprite, int32_t frame, float x, float y) {
+    N3DSLiveMap_sprite(sprite, frame, x, y, 1.0f);
+}
+
+// draw_mapblock, for one cell (collected into the map batch).
 static void N3DSLiveMap_block(float x, float y, const char* cell, double explored) {
     if (explored <= 0.0) return;
     char wallU = cell[0], wallR = cell[1], wallD = cell[2], wallL = cell[3], color = cell[4], special = cell[5];
     char corner = cell[6];
-    if (color >= '1' && color <= '4') N3DSLiveMap_sprite(gLive.sprBlock, color - '1', x, y, 1.0f);
+    if (color >= '1' && color <= '4') N3DSMapBatch_add(N3DS_MAP_BASE, y, gLive.sprBlock, color - '1', x, y);
     int32_t cornerFrame = N3DSLiveMap_cornerFrame(corner);
-    if (cornerFrame >= 0) N3DSLiveMap_sprite(gLive.sprCorner, cornerFrame, x, y, 1.0f);
-    if (wallU == '1') N3DSLiveMap_sprite(gLive.sprHLine, 0, x, y, 1.0f);
-    if (wallD == '1') N3DSLiveMap_sprite(gLive.sprHLine, 0, x, y + 7.0f, 1.0f);
-    if (wallL == '1') N3DSLiveMap_sprite(gLive.sprVLine, 0, x, y, 1.0f);
-    if (wallR == '1') N3DSLiveMap_sprite(gLive.sprVLine, 0, x + 7.0f, y, 1.0f);
-    if (wallU == '2') N3DSLiveMap_sprite(gLive.sprHPass, 0, x, y, 1.0f);
-    if (wallD == '2') N3DSLiveMap_sprite(gLive.sprHPass, 0, x, y + 7.0f, 1.0f);
-    if (wallL == '2') N3DSLiveMap_sprite(gLive.sprVPass, 0, x, y, 1.0f);
-    if (wallR == '2') N3DSLiveMap_sprite(gLive.sprVPass, 0, x + 7.0f, y, 1.0f);
+    if (cornerFrame >= 0) N3DSMapBatch_add(N3DS_MAP_CORNER, y, gLive.sprCorner, cornerFrame, x, y);
+    if (wallU == '1') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprHLine, 0, x, y);
+    if (wallD == '1') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprHLine, 0, x, y + 7.0f);
+    if (wallL == '1') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprVLine, 0, x, y);
+    if (wallR == '1') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprVLine, 0, x + 7.0f, y);
+    if (wallU == '2') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprHPass, 0, x, y);
+    if (wallD == '2') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprHPass, 0, x, y + 7.0f);
+    if (wallL == '2') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprVPass, 0, x, y);
+    if (wallR == '2') N3DSMapBatch_add(N3DS_MAP_WALL, y, gLive.sprVPass, 0, x + 7.0f, y);
     int32_t sp = -1;
     switch (special) {
         case '1': sp = 0; break;
@@ -156,9 +161,9 @@ static void N3DSLiveMap_block(float x, float y, const char* cell, double explore
         case 'C': sp = 14; break;
         default: break;
     }
-    if (sp >= 0) N3DSLiveMap_sprite(gLive.sprSP, sp, x, y, 1.0f);
-    if (explored == 10.0) N3DSLiveMap_sprite(gLive.sprSP, 6, x, y, 1.0f);
-    if (explored == 11.0) N3DSLiveMap_sprite(gLive.sprSP, 7, x, y, 1.0f);
+    if (sp >= 0) N3DSMapBatch_add(N3DS_MAP_SPECIAL, y, gLive.sprSP, sp, x, y);
+    if (explored == 10.0) N3DSMapBatch_add(N3DS_MAP_EXPLORED_MARK, y, gLive.sprSP, 6, x, y);
+    if (explored == 11.0) N3DSMapBatch_add(N3DS_MAP_EXPLORED_MARK, y, gLive.sprSP, 7, x, y);
 }
 
 static void N3DSLiveMap_cellOrigin(int32_t cx, int32_t cy, int32_t px, int32_t py, float* x, float* y) {
@@ -258,6 +263,7 @@ static void N3DSLiveMap_drawCells(int32_t px, int32_t py) {
     }
     int32_t halfW = N3DS_LIVEMAP_W / N3DS_LIVEMAP_CELL / 2 + 1;
     int32_t halfH = N3DS_LIVEMAP_H / N3DS_LIVEMAP_CELL / 2 + 1;
+    N3DSMapBatch_begin(N3DSLiveMap_batched, NULL);
     for (int32_t cx = px - halfW; cx <= px + halfW; cx++) {
         if (cx < 0) continue;
         for (int32_t cy = py - halfH; cy <= py + halfH; cy++) {
@@ -272,6 +278,7 @@ static void N3DSLiveMap_drawCells(int32_t px, int32_t py) {
             N3DSLiveMap_block(x, y, cell.string, (double) RValue_toReal(explored));
         }
     }
+    N3DSMapBatch_end();
     double marker = 0.0, mx = 0.0, my = 0.0;
     if (gLive.sprMarker >= 0 && N3DSGml_getGlobal("mapmarker", -1, &marker) && marker != 0.0 &&
         N3DSGml_getGlobal("mapmarkerx", -1, &mx) && N3DSGml_getGlobal("mapmarkery", -1, &my)) {
