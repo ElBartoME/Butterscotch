@@ -1508,6 +1508,144 @@ static void N3DSStereo_replayCall(Renderer* renderer, uint16_t fn, const void* a
     }
 }
 
+// Whether a recorded call draws; *sampled: the surface it reads (-1: none); *dest: the surface it draws into when
+// that is not the bound target (unchanged otherwise).
+static bool N3DSStereo_callInfo(uint16_t fn, const void* args, int32_t* sampled, int32_t* dest) {
+    *sampled = -1;
+    switch (fn) {
+        case N3DS_STEREO_FN_drawSprite: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSpritePart: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSpritePartColor: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSpritePos: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawRectangle: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawRectangleColor: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawLine: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawTriangle: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawLineColor: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawText: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawTextColor: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawTextUI: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_primitiveBegin: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_primitiveBeginTexture: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_primitiveEnd: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawVertex: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawVertexBuffer: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_clearScreen: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawTile: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSpriteTiled: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSurface: {
+            const N3DSStereoArgs_drawSurface* a = (const N3DSStereoArgs_drawSurface*) args;
+            *sampled = a->surfaceID;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSurfaceColor: {
+            const N3DSStereoArgs_drawSurfaceColor* a = (const N3DSStereoArgs_drawSurfaceColor*) args;
+            *sampled = a->surfaceID;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawSurfaceTiled: {
+            const N3DSStereoArgs_drawSurfaceTiled* a = (const N3DSStereoArgs_drawSurfaceTiled*) args;
+            *sampled = a->surfaceID;
+            return true;
+        }
+        case N3DS_STEREO_FN_surfaceCopy: {
+            const N3DSStereoArgs_surfaceCopy* a = (const N3DSStereoArgs_surfaceCopy*) args;
+            *sampled = a->srcSurfaceID;
+            *dest = a->destSurfaceID;
+            return true;
+        }
+        case N3DS_STEREO_FN_drawTiledPart: {
+            (void) args;
+            (void) dest;
+            return true;
+        }
+        default:
+            (void) args;
+            (void) dest;
+            return false;
+    }
+}
+
 static void N3DSStereo_install(RendererVtable* rec, const RendererVtable* real) {
     gStereoReal = real;
     *rec = *real;

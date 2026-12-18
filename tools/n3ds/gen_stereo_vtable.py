@@ -145,6 +145,41 @@ out.append("        default: break;")
 out.append("    }")
 out.append("}")
 out.append("")
+# For the right eye's dependency pass: which recorded calls draw (into the bound target, or for surfaceCopy into its
+# destination) and which surface they read.
+SAMPLES = {"drawSurface": "surfaceID", "drawSurfaceColor": "surfaceID", "drawSurfaceTiled": "surfaceID",
+           "surfaceCopy": "srcSurfaceID"}
+DESTS = {"surfaceCopy": "destSurfaceID"}
+out.append("// Whether a recorded call draws; *sampled: the surface it reads (-1: none); *dest: the surface it draws into when")
+out.append("// that is not the bound target (unchanged otherwise).")
+out.append("static bool N3DSStereo_callInfo(uint16_t fn, const void* args, int32_t* sampled, int32_t* dest) {")
+out.append("    *sampled = -1;")
+out.append("    switch (fn) {")
+for ret, name, params in entries:
+    if name in PASS:
+        continue
+    is_draw = name.startswith(DRAWS_PREFIX) or name == "surfaceCopy"
+    if not is_draw:
+        continue
+    out.append("        case N3DS_STEREO_FN_%s: {" % name)
+    if name in SAMPLES or name in DESTS:
+        out.append("            const N3DSStereoArgs_%s* a = (const N3DSStereoArgs_%s*) args;" % (name, name))
+        if name in SAMPLES:
+            out.append("            *sampled = a->%s;" % SAMPLES[name])
+        if name in DESTS:
+            out.append("            *dest = a->%s;" % DESTS[name])
+    else:
+        out.append("            (void) args;")
+        out.append("            (void) dest;")
+    out.append("            return true;")
+    out.append("        }")
+out.append("        default:")
+out.append("            (void) args;")
+out.append("            (void) dest;")
+out.append("            return false;")
+out.append("    }")
+out.append("}")
+out.append("")
 out.append("static void N3DSStereo_install(RendererVtable* rec, const RendererVtable* real) {")
 out.append("    gStereoReal = real;")
 out.append("    *rec = *real;")

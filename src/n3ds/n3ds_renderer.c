@@ -326,6 +326,9 @@ typedef struct {
     C3D_RenderTarget* rightTarget;
     bool rightValid;
     bool rightNeedsClear;
+    // Last 3D frame, nothing far was drawn into this surface (directly or through another surface): both eyes see the
+    // same pixels, so it gets no right-eye copy and the right eye's playback doesn't draw into it.
+    bool stereoIndependent;
 } N3DSSurface;
 
 typedef struct {

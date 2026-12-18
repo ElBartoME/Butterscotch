@@ -22,7 +22,7 @@
 // after a couple of seconds without 3D.
 
 #define N3DS_STEREO_RECORD_ALIGN 8u
-#define N3DS_STEREO_VRAM_MARGIN (768u * 1024u) // VRAM left for the game's own surfaces after a right-eye copy
+#define N3DS_STEREO_VRAM_MARGIN (512u * 1024u) // VRAM left for the game's own surfaces after a right-eye copy
 #define N3DS_STEREO_IDLE_RELEASE_FRAMES 120u
 
 typedef struct {
@@ -30,7 +30,7 @@ typedef struct {
     uint16_t size;    // whole record, header included, a multiple of N3DS_STEREO_RECORD_ALIGN
     uint32_t snapshot; // index into gStereo.snapshots
     float factor;     // 0 (screen plane), 0.5 (half way), 1 (far)
-    uint32_t pad;
+    int32_t target;   // the target bound when the call was made
 } N3DSStereoRecordHeader;
 
 // The Renderer fields the 3DS renderer reads besides its arguments (draw_set_font and the like, the view's port, the
@@ -92,6 +92,7 @@ static struct {
     uint32_t idleFrames;
     bool shownLastFrame;
     uint32_t loggedFailures;
+    uint8_t* eyeDependent; // stb_ds array, per surface id: this frame, the right eye's pixels differ from the left's
 } gStereo = {
     .enabled = false,
     .farDepth = 1000,
@@ -139,6 +140,18 @@ static void N3DSStereo_captureBase(const Renderer* base, N3DSStereoBaseState* ou
     memcpy(out->gmlMatrices, base->gmlMatrices, sizeof(out->gmlMatrices));
 }
 
+// Cheap fields first: most calls change nothing, and the matrices are most of the bytes.
+static bool N3DSStereo_baseEquals(const Renderer* base, const N3DSStereoBaseState* s) {
+    return base->drawColor == s->drawColor && base->drawAlpha == s->drawAlpha && base->drawFont == s->drawFont &&
+        base->drawHalign == s->drawHalign && base->drawValign == s->drawValign &&
+        base->circlePrecision == s->circlePrecision && base->CPortX == s->CPortX && base->CPortY == s->CPortY &&
+        base->CPortW == s->CPortW && base->CPortH == s->CPortH && base->currentShader == s->currentShader &&
+        base->cameraCurrent == s->cameraCurrent && base->texFilter == s->texFilter &&
+        memcmp(&base->blendFactors, &s->blendFactors, sizeof(s->blendFactors)) == 0 &&
+        memcmp(base->gmlMatrices, s->gmlMatrices, sizeof(s->gmlMatrices)) == 0 &&
+        memcmp(&base->previousViewMatrix, &s->previousViewMatrix, sizeof(s->previousViewMatrix)) == 0;
+}
+
 static void N3DSStereo_applyBase(Renderer* base, const N3DSStereoBaseState* in) {
     base->drawColor = in->drawColor;
     base->drawAlpha = in->drawAlpha;
@@ -176,10 +189,10 @@ static void* N3DSStereo_push(Renderer* base, uint16_t fn, size_t argsSize) {
     size = (size + N3DS_STEREO_RECORD_ALIGN - 1u) & ~(size_t) (N3DS_STEREO_RECORD_ALIGN - 1u);
     if (size > UINT16_MAX) return NULL;
     // The base state, as a new snapshot only when it changed since the last one.
-    N3DSStereoBaseState now;
-    N3DSStereo_captureBase(base, &now);
     ptrdiff_t count = arrlen(gStereo.snapshots);
-    if (count == 0 || memcmp(&gStereo.snapshots[count - 1], &now, sizeof(now)) != 0) {
+    if (count == 0 || !N3DSStereo_baseEquals(base, &gStereo.snapshots[count - 1])) {
+        N3DSStereoBaseState now;
+        N3DSStereo_captureBase(base, &now);
         arrput(gStereo.snapshots, now);
         count++;
     }
@@ -191,6 +204,7 @@ static void* N3DSStereo_push(Renderer* base, uint16_t fn, size_t argsSize) {
     header->size = (uint16_t) size;
     header->snapshot = (uint32_t) (count - 1);
     header->factor = N3DSStereo_factor((N3DSRenderer*) base);
+    header->target = ((N3DSRenderer*) base)->currentTargetSurface;
     return header + 1;
 }
 
@@ -248,6 +262,34 @@ static void N3DSStereo_invalidateSurface(Renderer* base, int32_t surfaceID) {
     if (surface != NULL) surface->rightValid = false;
 }
 
+// Gives a surface its right-eye texture if it has none (from the surface pool first: freed textures of that size wait
+// there and hold VRAM).
+static bool N3DSStereo_allocRight(N3DSRenderer* renderer, N3DSSurface* surface) {
+    if (surface->rightTarget != NULL) return true;
+    N3DSSurface tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    uint16_t w = surface->texture.width, h = surface->texture.height;
+    GPU_TEXCOLOR fmt = surface->texture.fmt;
+    if (!N3DSRenderer_takePooledSurface(renderer, &tmp, w, h, fmt)) {
+        if (vramSpaceFree() < surface->texture.size + N3DS_STEREO_VRAM_MARGIN && arrlen(renderer->surfacePool) > 0) {
+            N3DSRenderer_drainSurfacePool(renderer);
+        }
+        if (vramSpaceFree() < surface->texture.size + N3DS_STEREO_VRAM_MARGIN ||
+            !N3DSRenderer_allocSurfaceTarget(renderer, &tmp, w, h, fmt)) {
+            if (gStereo.loggedFailures++ < 8u) {
+                logWarn("N3DS 3D: no VRAM for a right-eye copy of a %ux%u surface (%lu KB free): this frame is flat\n",
+                    (unsigned) w, (unsigned) h, (unsigned long) (vramSpaceFree() / 1024u));
+            }
+            return false;
+        }
+    }
+    C3D_TexSetFilter(&tmp.texture, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&tmp.texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    surface->rightTexture = tmp.texture;
+    surface->rightTarget = tmp.target;
+    return true;
+}
+
 // Draws a whole texture 1:1 into a target of the same size, replacing its pixels (alpha too).
 static void N3DSStereo_gpuCopy(N3DSRenderer* renderer, C3D_Tex* source, C3D_RenderTarget* dest) {
     N3DSRenderer_flushC2DQueue(renderer);
@@ -289,29 +331,10 @@ static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surfac
             surface->rightTexture.height != surface->texture.height || surface->rightTexture.fmt != surface->texture.fmt)) {
         N3DSStereo_releaseRight(renderer, surface);
     }
-    if (surface->rightTarget == NULL) {
-        if (vramSpaceFree() < surface->texture.size + N3DS_STEREO_VRAM_MARGIN) {
-            gStereo.failed = true;
-            if (gStereo.loggedFailures++ < 8u) {
-                logWarn("N3DS 3D: no VRAM for a right-eye copy of a %ux%u surface (%lu KB free): this frame is flat\n",
-                    (unsigned) surface->texture.width, (unsigned) surface->texture.height, (unsigned long) (vramSpaceFree() / 1024u));
-            }
-            return;
-        }
-        N3DSSurface tmp;
-        memset(&tmp, 0, sizeof(tmp));
-        if (!N3DSRenderer_allocSurfaceTarget(renderer, &tmp, surface->texture.width, surface->texture.height, surface->texture.fmt)) {
-            gStereo.failed = true;
-            if (gStereo.loggedFailures++ < 8u) {
-                logWarn("N3DS 3D: right-eye copy of a %ux%u surface failed: this frame is flat\n",
-                    (unsigned) surface->texture.width, (unsigned) surface->texture.height);
-            }
-            return;
-        }
-        C3D_TexSetFilter(&tmp.texture, GPU_NEAREST, GPU_NEAREST);
-        C3D_TexSetWrap(&tmp.texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-        surface->rightTexture = tmp.texture;
-        surface->rightTarget = tmp.target;
+    if (surface->stereoIndependent) return; // the same for both eyes (until it isn't: N3DSStereo_finish)
+    if (!N3DSStereo_allocRight(renderer, surface)) {
+        gStereo.failed = true;
+        return;
     }
     if (surface->needsClear) {
         surface->rightNeedsClear = true;
@@ -340,6 +363,7 @@ static void N3DSStereo_swapEyes(N3DSRenderer* renderer) {
     for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
         N3DSSurface* surface = &renderer->surfaces[i];
         if (!surface->exists || !surface->rightValid || surface->rightTarget == NULL) continue;
+        if (i >= arrlen(gStereo.eyeDependent) || !gStereo.eyeDependent[i]) continue; // the same for both eyes
         C3D_Tex tex = surface->texture;
         surface->texture = surface->rightTexture;
         surface->rightTexture = tex;
@@ -398,30 +422,110 @@ void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     gStereo.wanted = gStereo.enabled && gameOnTop && gStereo.shift >= 0.5f && renderer != NULL && !renderer->hostOnBottom;
 }
 
+static bool N3DSStereo_isDependent(int32_t surfaceID) {
+    return surfaceID >= 0 && surfaceID < (int32_t) arrlen(gStereo.eyeDependent) && gStereo.eyeDependent[surfaceID];
+}
+
+// Which surfaces the right eye sees differently: those a far layer was drawn into, and those that something already
+// different was drawn into (the view's surface into AM2R's screen surface, and so on). The rest (the light map, the HUD's
+// and Samus's surfaces, ...) are the same for both eyes: the playback skips drawing into them, and the right eye reads
+// the left eye's pixels. Returns false when a surface that needs a right-eye copy can't get one.
+static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
+    size_t surfaceCount = (size_t) arrlen(renderer->surfaces);
+    arrsetlen(gStereo.eyeDependent, surfaceCount);
+    if (surfaceCount > 0) memset(gStereo.eyeDependent, 0, surfaceCount);
+    // Calls come in drawing order, so one pass settles a chain that runs forwards; a second catches one that reads a
+    // surface before it is drawn into later in the frame (the next frame's reader).
+    for (int pass = 0; pass < 3; pass++) {
+        bool changed = false;
+        size_t at = 0, end = arrlenu(gStereo.records);
+        while (at + sizeof(N3DSStereoRecordHeader) <= end) {
+            const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
+            if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
+            int32_t sampled = -1, dest = header->target;
+            if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest) && dest >= 0 && (size_t) dest < surfaceCount &&
+                !gStereo.eyeDependent[dest] && (header->factor > 0.0f || N3DSStereo_isDependent(sampled))) {
+                gStereo.eyeDependent[dest] = 1;
+                changed = true;
+            }
+            at += header->size;
+        }
+        if (!changed) break;
+    }
+    // Drawn into this frame: a surface that differs keeps (or gets) its right-eye copy; one that doesn't is marked so
+    // the next frames make it none.
+    bool ok = true;
+    size_t at = 0, end = arrlenu(gStereo.records);
+    while (at + sizeof(N3DSStereoRecordHeader) <= end) {
+        const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
+        if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
+        int32_t sampled = -1, dest = header->target;
+        if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest)) {
+            N3DSSurface* surface = N3DSRenderer_getSurface(renderer, dest);
+            if (surface != NULL) {
+                if (gStereo.eyeDependent[dest]) {
+                    surface->stereoIndependent = false;
+                    if (!surface->rightValid) {
+                        // It was the same for both eyes until now: the right eye starts from the left's pixels (as
+                        // they are after the left eye's drawing; the playback draws over them).
+                        if (N3DSStereo_allocRight(renderer, surface)) {
+                            N3DSStereo_gpuCopy(renderer, &surface->texture, surface->rightTarget);
+                            surface->rightNeedsClear = false;
+                            surface->rightValid = true;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                } else if (!surface->stereoIndependent) {
+                    surface->stereoIndependent = true;
+                    N3DSStereo_releaseRight(renderer, surface);
+                }
+            }
+        }
+        at += header->size;
+    }
+    return ok;
+}
+
 // After the GUI, before the overlays: plays the frame back for the right eye. Returns whether the frame is in 3D.
 bool N3DSRenderer_stereoFinish(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     bool recorded = gStereo.recording;
     gStereo.recording = false;
+    // The 3D mode stays on while 3D is wanted, even for a frame shown flat (citro3d then shows the left picture to both
+    // eyes): turning it off and on again for one frame flickers.
+    N3DSStereo_setShown(gStereo.wanted && recorded);
     bool show = recorded && !gStereo.failed && !renderer->hostOnBottom && arrlenu(gStereo.records) > 0;
+    N3DSStereoState endState;
+    N3DSStereoBaseState endBase;
+    if (show) {
+        N3DSRenderer_flushC2DQueue(renderer);
+        N3DSStereo_captureState(renderer, &endState);
+        N3DSStereo_captureBase(base, &endBase);
+        show = N3DSStereo_findDependent(renderer);
+        if (!show) {
+            // Its copies may have changed citro3d's target and state.
+            gStereo.quietBind = true;
+            N3DSStereo_restoreBound(renderer, &endState);
+            gStereo.quietBind = false;
+        }
+    }
     if (!show) {
         // The left eye drew alone: the right-eye copies it drew into no longer match.
         if (recorded) {
             for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) renderer->surfaces[i].rightValid = false;
         }
-        N3DSStereo_setShown(false);
         if (!gStereo.wanted && gStereo.idleFrames < N3DS_STEREO_IDLE_RELEASE_FRAMES) {
-            if (++gStereo.idleFrames == N3DS_STEREO_IDLE_RELEASE_FRAMES) N3DSStereo_releaseAllRight(renderer);
+            if (++gStereo.idleFrames == N3DS_STEREO_IDLE_RELEASE_FRAMES) {
+                N3DSStereo_releaseAllRight(renderer);
+                for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) renderer->surfaces[i].stereoIndependent = false;
+            }
         }
         return false;
     }
     gStereo.idleFrames = 0;
 
     N3DSRenderer_flushC2DQueue(renderer);
-    N3DSStereoState endState;
-    N3DSStereo_captureState(renderer, &endState);
-    N3DSStereoBaseState endBase;
-    N3DSStereo_captureBase(base, &endBase);
     bool endDepthValid = base->stereoDepthValid;
     C3D_RenderTarget* bottom = renderer->bottomTarget;
     renderer->bottomTarget = NULL; // the right eye's playback leaves the bottom screen alone
@@ -437,6 +541,13 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     while (at + sizeof(N3DSStereoRecordHeader) <= end) {
         const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
         if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
+        at += header->size;
+        // Drawing into a surface that is the same for both eyes: already done by the left eye.
+        int32_t sampled = -1, dest = header->target;
+        if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest) && dest != RENDER_TARGET_HOST_FRAMEBUFFER &&
+            !N3DSStereo_isDependent(dest)) {
+            continue;
+        }
         if (header->snapshot != currentSnapshot && header->snapshot < (uint32_t) arrlenu(gStereo.snapshots)) {
             currentSnapshot = header->snapshot;
             N3DSStereo_applyBase(base, &gStereo.snapshots[currentSnapshot]);
@@ -449,7 +560,6 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
         renderer->stereoShiftX = header->factor > 0.0f ? floorf(rightShift * header->factor + 0.5f) : 0.0f;
         N3DSStereo_replayCall(base, header->fn, header + 1, &discard);
         renderer->stereoShiftX = 0.0f;
-        at += header->size;
     }
     N3DSRenderer_flushC2DQueue(renderer);
     gStereo.replaying = false;
@@ -462,8 +572,6 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     gStereo.quietBind = true;
     N3DSStereo_restoreBound(renderer, &endState);
     gStereo.quietBind = false;
-
-    N3DSStereo_setShown(true);
     return true;
 }
 
