@@ -329,6 +329,9 @@ typedef struct {
     // Last 3D frame, nothing far was drawn into this surface (directly or through another surface): both eyes see the
     // same pixels, so it gets no right-eye copy and the right eye's playback doesn't draw into it.
     bool stereoIndependent;
+    // Last 3D frame, nothing drawn into this surface reached the screen (AM2R 1.5's application surface, which it draws
+    // its view 0 into but shows its widescreen surface instead): no split view for it.
+    bool stereoUnneeded;
 } N3DSSurface;
 
 typedef struct {
