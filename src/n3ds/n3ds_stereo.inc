@@ -248,6 +248,30 @@ static void N3DSStereo_invalidateSurface(Renderer* base, int32_t surfaceID) {
     if (surface != NULL) surface->rightValid = false;
 }
 
+// Draws a whole texture 1:1 into a target of the same size, replacing its pixels (alpha too).
+static void N3DSStereo_gpuCopy(N3DSRenderer* renderer, C3D_Tex* source, C3D_RenderTarget* dest) {
+    N3DSRenderer_flushC2DQueue(renderer);
+    Tex3DS_SubTexture sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.width = source->width;
+    sub.height = source->height;
+    sub.left = 0.0f;
+    sub.top = 1.0f;
+    sub.right = 1.0f;
+    sub.bottom = 0.0f;
+    C2D_Image image = { .tex = source, .subtex = &sub };
+    C2D_SceneBegin(dest);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_TexSetFilter(source, GPU_NEAREST, GPU_NEAREST);
+    C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
+    C2D_Flush();
+    // citro3d's state is no longer the renderer's: the caller's bind sets it again.
+    renderer->appliedBlendKey = 0;
+    renderer->activeSceneTarget = N3DS_SCENE_TARGET_NONE;
+    renderer->lastDrawTexture = NULL;
+}
+
 // A surface is about to be drawn into. Recording: it gets its right-eye copy (as it is now) if it has none that is up to
 // date. Not recording: drawing goes to the left copy only, so the right one is out of date.
 static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surface) {
@@ -292,9 +316,9 @@ static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surfac
     if (surface->needsClear) {
         surface->rightNeedsClear = true;
     } else {
-        // Nothing has drawn into the surface yet this frame (this is its first bind) and the previous frame's GPU work
-        // is done (the frame is open), so its pixels are final: the right eye starts from the same ones.
-        memcpy(surface->rightTexture.data, surface->texture.data, surface->texture.size);
+        // Nothing has drawn into the surface yet this frame (this is its first bind): the right eye starts from the
+        // same pixels. Copied by the GPU, in the frame's command order (the CPU can't write VRAM).
+        N3DSStereo_gpuCopy(renderer, &surface->texture, surface->rightTarget);
         surface->rightNeedsClear = false;
     }
     surface->rightValid = true;
