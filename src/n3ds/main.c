@@ -243,7 +243,9 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
     snprintf(sliceLine, sizeof(sliceLine), "IO %.1f  TX %.1f  FS %.1f  AU %.1f", t[N3DS_FT_IO], t[N3DS_FT_TEX], t[N3DS_FT_FS], t[N3DS_FT_AUDIO]);
     snprintf(vramLine, sizeof(vramLine), "VRAM %s/%s  AT %lu", vramUsed, vramTotal, (unsigned long) atlasPageCount);
     snprintf(ramLine, sizeof(ramLine), "RAM %s/%s  L %s", heapUsed, heapTotal, linearFree);
-    snprintf(unimplLine, sizeof(unimplLine), "UNIMPL %lu", (unsigned long) N3DS_unimplCount());
+    char stereoStatus[48];
+    N3DSRenderer_stereoStatus(stereoStatus, sizeof(stereoStatus));
+    snprintf(unimplLine, sizeof(unimplLine), "U%lu G %.1f %s", (unsigned long) N3DS_unimplCount(), N3DSRenderer_frameGpuMs(), stereoStatus);
     snprintf(roomLine, sizeof(roomLine), "R %.28s", roomName);
 
     N3DSRenderer_beginScreenOverlay(renderer, onTop);

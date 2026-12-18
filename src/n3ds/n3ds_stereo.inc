@@ -117,6 +117,15 @@ static struct {
     C3D_RenderTarget* fgTarget;
     C3D_RenderTarget* splitLayerTarget; // the fg layer's target, while it stands in for the view's
     bool splitEnabled; // cheats.ini stereo_split
+    // Statistics of the last frame in 3D (debug monitor): how the split went, calls recorded and played back.
+    const char* splitReason;
+    const char* lastSplitReason;
+    uint32_t replayedCalls;
+    uint32_t lastRecordedCalls;
+    uint32_t lastReplayedCalls;
+    uint32_t recordedCalls;
+    uint32_t viewDrawsBeforeSplit;
+    uint32_t lastViewDrawsBeforeSplit;
 } gStereo = {
     .enabled = false,
     .farDepth = 1000,
@@ -423,6 +432,8 @@ static void N3DSStereo_frameOpened(void) {
     gStereo.splitDone = false;
     gStereo.splitAllowed = true;
     gStereo.splitSurface = -1;
+    gStereo.splitReason = gStereo.splitEnabled ? "none" : "off";
+    gStereo.viewDrawsBeforeSplit = 0;
     gStereo.recording = renderer != NULL && gStereo.wanted && renderer->topTargetRight != NULL;
     if (gStereo.recording) N3DSStereo_captureState(renderer, &gStereo.startState);
 }
@@ -550,6 +561,7 @@ static void N3DSStereo_endSplit(N3DSRenderer* renderer, size_t end) {
         gStereo.splitDone = false;
         gStereo.splitAllowed = false;
         gStereo.failed = true;
+        gStereo.splitReason = "gone";
         N3DSStereo_rebindCurrent(renderer);
         return;
     }
@@ -565,8 +577,16 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
             (intoView && ((flags & N3DS_STEREO_CALL_CLEAR) != 0 || N3DSStereo_factor(renderer) > 0.0f ||
                 !N3DSStereo_splitBlendOk(renderer)));
         // This call was recorded already (lastRecordOffset): it comes after the fg layer is laid down.
-        if (end) N3DSStereo_endSplit(renderer, gStereo.lastRecordOffset);
+        if (end) {
+            gStereo.splitReason = (flags & N3DS_STEREO_CALL_COPY) != 0 ? "copy" : sampled == gStereo.splitSurface ? "read"
+                : (flags & N3DS_STEREO_CALL_CLEAR) != 0 ? "clear" : N3DSStereo_factor(renderer) > 0.0f ? "far" : "blend";
+            N3DSStereo_endSplit(renderer, gStereo.lastRecordOffset);
+        }
         return;
+    }
+    if ((flags & N3DS_STEREO_CALL_DRAW) != 0 && renderer->currentTargetSurface == gStereo.viewTarget &&
+        renderer->base.stereoDepthValid && N3DSStereo_factor(renderer) == 0.0f) {
+        gStereo.viewDrawsBeforeSplit++;
     }
     if (gStereo.splitDone || !gStereo.splitAllowed || !gStereo.splitEnabled || (flags & N3DS_STEREO_CALL_DRAW) == 0 ||
         (flags & (N3DS_STEREO_CALL_CLEAR | N3DS_STEREO_CALL_COPY)) != 0) {
@@ -580,6 +600,7 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
     if (view == NULL || view->target == NULL || view->needsClear) return;
     if (!N3DSStereo_ensureFg(renderer, &view->texture)) {
         gStereo.splitAllowed = false;
+        gStereo.splitReason = "vram";
         return;
     }
     N3DSRenderer_flushC2DQueue(renderer);
@@ -589,6 +610,8 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
     gStereo.splitSurface = gStereo.viewTarget;
     gStereo.splitStart = gStereo.lastRecordOffset;
     gStereo.splitActive = true;
+    gStereo.splitReason = "ok";
+    gStereo.viewDrawsBeforeSplit--; // the one that started it
     N3DSStereo_rebindCurrent(renderer); // the fg layer bound, the blend with its alpha factors
 }
 
@@ -607,6 +630,17 @@ static void N3DSStereo_endView(Renderer* base) {
 }
 
 #include "n3ds_stereo_vtable.inc"
+
+// One line for the debug monitor: the last 3D frame's split (none: never started; ok; or what ended it), the
+// view's near draws made before it started, and the calls recorded / drawn again for the right eye.
+void N3DSRenderer_stereoStatus(char* out, size_t size) {
+    if (!gStereo.shownLastFrame || gStereo.lastSplitReason == NULL) {
+        snprintf(out, size, "3D off");
+        return;
+    }
+    snprintf(out, size, "3D %s b%lu  %lu/%lu", gStereo.lastSplitReason, (unsigned long) gStereo.lastViewDrawsBeforeSplit,
+        (unsigned long) gStereo.lastReplayedCalls, (unsigned long) gStereo.lastRecordedCalls);
+}
 
 void N3DSRenderer_stereoSetSplit(bool on) {
     gStereo.splitEnabled = on;
@@ -758,10 +792,13 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     uint32_t currentSnapshot = UINT32_MAX;
     bool discard = false;
     bool composited = !gStereo.splitDone;
+    gStereo.replayedCalls = 0;
+    gStereo.recordedCalls = 0;
     size_t at = 0, end = arrlenu(gStereo.records);
     while (at + sizeof(N3DSStereoRecordHeader) <= end) {
         const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
         if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
+        gStereo.recordedCalls++;
         size_t offset = at;
         at += header->size;
         if (!composited && offset >= gStereo.splitEnd) {
@@ -787,10 +824,15 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
             discard = false;
         }
         renderer->stereoShiftX = header->factor > 0.0f ? floorf(rightShift * header->factor + 0.5f) : 0.0f;
+        if (draws) gStereo.replayedCalls++;
         N3DSStereo_replayCall(base, header->fn, header + 1, &discard);
         renderer->stereoShiftX = 0.0f;
     }
     if (!composited) N3DSStereo_replayComposite(renderer);
+    gStereo.lastSplitReason = gStereo.splitReason;
+    gStereo.lastRecordedCalls = gStereo.recordedCalls;
+    gStereo.lastReplayedCalls = gStereo.replayedCalls;
+    gStereo.lastViewDrawsBeforeSplit = gStereo.viewDrawsBeforeSplit;
     N3DSRenderer_flushC2DQueue(renderer);
     gStereo.replaying = false;
     N3DSStereo_swapEyes(renderer);
