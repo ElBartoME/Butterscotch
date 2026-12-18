@@ -320,6 +320,12 @@ typedef struct {
     C3D_RenderTarget* target;
     Tex3DS_SubTexture subtex;
     C2D_Image image;
+    // Stereoscopic 3D: the right eye's copy of the surface (same size and format), swapped in while the right eye is
+    // drawn. rightValid: it holds what the right eye should see (else the left one's pixels are the same for both).
+    C3D_Tex rightTexture;
+    C3D_RenderTarget* rightTarget;
+    bool rightValid;
+    bool rightNeedsClear;
 } N3DSSurface;
 
 typedef struct {
@@ -327,7 +333,7 @@ typedef struct {
     C3D_Tex texture;
     uint32_t frame;
 } N3DSDeferredSurfaceFree;
-#define N3DS_TILE_CULL_KEY_SIZE 10
+#define N3DS_TILE_CULL_KEY_SIZE 11
 
 typedef struct {
     Renderer base;
@@ -508,6 +514,10 @@ typedef struct {
     float savedViewScaleY;
     bool isNew3DS;
     bool pendingOld3DSAtlasFlush;
+    // Stereoscopic 3D: horizontal offset (target pixels) added to what is drawn now (a far layer, for one eye), and the
+    // top screen's right-eye target.
+    float stereoShiftX;
+    C3D_RenderTarget* topTargetRight;
 } N3DSRenderer;
 
 enum {
@@ -518,6 +528,8 @@ enum {
 };
 
 static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, bool force);
+static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surface);
+static void N3DSStereo_releaseRight(N3DSRenderer* renderer, N3DSSurface* surface);
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
@@ -2275,7 +2287,7 @@ static float N3DSRenderer_snapToPixel(float value) {
 }
 
 static float N3DSRenderer_transformScreenX(const N3DSRenderer* renderer, float localX) {
-    float screenX = renderer->frameOffsetX + renderer->portOffsetX + (localX - (float) renderer->viewX) * renderer->viewScaleX;
+    float screenX = renderer->frameOffsetX + renderer->stereoShiftX + renderer->portOffsetX + (localX - (float) renderer->viewX) * renderer->viewScaleX;
     return N3DSRenderer_snapToPixel(screenX);
 }
 
@@ -3572,6 +3584,7 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
     }
     renderer->baseTPAGCount = dataWin != NULL ? dataWin->tpag.count : 0u;
     renderer->topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    renderer->topTargetRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
 #ifndef N3DS_DISABLE_BOTTOM_SCREEN
     renderer->bottomTarget = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
 #endif
@@ -3692,6 +3705,9 @@ static void N3DSRenderer_destroy(Renderer* base) {
     }
     if (renderer->topTarget != NULL) {
         C3D_RenderTargetDelete(renderer->topTarget);
+    }
+    if (renderer->topTargetRight != NULL) {
+        C3D_RenderTargetDelete(renderer->topTargetRight);
     }
     free(renderer);
 }
@@ -4449,7 +4465,7 @@ static bool N3DSRenderer_drawPackedTileEntry(
 static void N3DSRenderer_getVisibleRoomRect(N3DSRenderer* renderer, float* left, float* top, float* right, float* bottom) {
     float targetW = 0.0f, targetH = 0.0f;
     N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
-    float ox = renderer->frameOffsetX + renderer->portOffsetX;
+    float ox = renderer->frameOffsetX + renderer->stereoShiftX + renderer->portOffsetX;
     float oy = renderer->frameOffsetY + renderer->portOffsetY;
     float sx = renderer->viewScaleX != 0.0f ? renderer->viewScaleX : 1.0f;
     float sy = renderer->viewScaleY != 0.0f ? renderer->viewScaleY : 1.0f;
@@ -4486,7 +4502,7 @@ static void N3DSRenderer_drawTile(Renderer* base, RoomTile* tile, float offsetX,
         N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
         float key[N3DS_TILE_CULL_KEY_SIZE] = {
             targetW, targetH, renderer->frameOffsetX, renderer->frameOffsetY, renderer->portOffsetX, renderer->portOffsetY,
-            renderer->viewScaleX, renderer->viewScaleY, (float) renderer->viewX, (float) renderer->viewY,
+            renderer->viewScaleX, renderer->viewScaleY, (float) renderer->viewX, (float) renderer->viewY, renderer->stereoShiftX,
         };
         if (memcmp(key, renderer->tileCullKey, sizeof(key)) != 0) {
             memcpy(renderer->tileCullKey, key, sizeof(key));
@@ -5262,6 +5278,7 @@ static N3DSSurface* N3DSRenderer_getSurface(N3DSRenderer* renderer, int32_t surf
 // textures are queued here and deleted between frames, two frames later (the GPU may still be reading them).
 static void N3DSRenderer_releaseSurfaceTexture(N3DSRenderer* renderer, N3DSSurface* surface) {
     N3DSRenderer_flushC2DQueue(renderer);
+    N3DSStereo_releaseRight(renderer, surface);
     if (surface->target == NULL && surface->texture.data == NULL) return;
     N3DSDeferredSurfaceFree pending = { .target = surface->target, .texture = surface->texture, .frame = renderer->frameSequence };
     arrput(renderer->deferredSurfaceFrees, pending);
@@ -5533,6 +5550,7 @@ static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, b
         renderer->targetH = renderer->hostOnBottom ? N3DS_BOTTOM_HEIGHT : N3DS_TOP_HEIGHT;
         N3DSRenderer_sceneBeginTarget(renderer, renderer->hostOnBottom ? N3DS_SCENE_TARGET_BOTTOM : N3DS_SCENE_TARGET_TOP, true);
     } else {
+        N3DSStereo_onBindSurface(renderer, surface);
         renderer->currentTargetSurface = surfaceID;
         renderer->targetW = (float) surface->width;
         renderer->targetH = (float) surface->height;
@@ -6437,6 +6455,8 @@ static RendererVtable N3DSRenderer_vtable = {
 };
 
 // ===[ Frame gate ]===
+#include "n3ds_stereo.inc"
+
 // The main loop runs the game step while the GPU still draws the previous frame. Until C3D_FrameBegin has waited for
 // that frame, citro3d's command buffer and citro2d's vertex buffer are the GPU's, so nothing may draw, change a target or
 // upload: the renderer's vtable is wrapped (n3ds_gate_vtable.inc) so that the first such call opens the frame, wherever
@@ -6480,6 +6500,7 @@ void N3DSRenderer_frameGate(void) {
     gFrameWaitMs = (double) (svcGetSystemTick() - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();
     gFrameOpen = true;
+    N3DSStereo_frameOpened();
     N3DSGate_runDeferred();
 }
 
@@ -6505,10 +6526,15 @@ double N3DSRenderer_frameGpuMs(void) {
 #include "n3ds_gate_vtable.inc"
 
 static RendererVtable N3DSRenderer_gateVtable;
+static RendererVtable N3DSRenderer_stereoVtable;
 
 Renderer* N3DSRenderer_create(void) {
     N3DSRenderer* renderer = safeCalloc(1, sizeof(N3DSRenderer));
-    N3DSGate_install(&N3DSRenderer_gateVtable, &N3DSRenderer_vtable);
+    // The gate opens the frame, then the stereo recorder notes the call, then the renderer draws.
+    N3DSStereo_install(&N3DSRenderer_stereoVtable, &N3DSRenderer_vtable);
+    N3DSGate_install(&N3DSRenderer_gateVtable, &N3DSRenderer_stereoVtable);
+    gStereo.renderer = renderer;
+    renderer->base.stereoBeginView = N3DSStereo_beginView;
     renderer->base.vtable = &N3DSRenderer_gateVtable;
     renderer->base.drawColor = 0xFFFFFF;
     renderer->base.drawAlpha = 1.0f;

@@ -884,6 +884,8 @@ int main(int argc, char** argv) {
         N3DSLiveMap_beginFrame();
         // Before the step: freezes the top screen when the pause screen opens and turns touches into its presses.
         bool paused = N3DSPause_update();
+        // Stereoscopic 3D for this frame: decided before the step, which may open the frame (and start its recording).
+        N3DSRenderer_stereoPrepare(renderer, !paused && !N3DSPause_isPaused());
         bool frameOpenBeforeStep = N3DSRenderer_frameIsOpen();
         u64 stepStartTick = svcGetSystemTick();
         {
@@ -1017,6 +1019,11 @@ int main(int argc, char** argv) {
             N3DS_ZONE(N3DS_ZONE_GUI);
             // AM2R 1.5 draws its HUD in window coordinates (it centres a 426-wide picture in the window itself).
             Runner_drawGUI(runner, gWindowW, gWindowH, ownGameW > 0 ? gWindowW : gameW, ownGameW > 0 ? gWindowH : gameH);
+        }
+        {
+            // The right eye (when the frame is in 3D): the frame's drawing played back with far layers moved.
+            N3DS_ZONE(N3DS_ZONE_GUI);
+            N3DSRenderer_stereoFinish(renderer);
         }
 #ifdef N3DS_DIAG_PATTERN
         if (runner->frameCount % 300 == 5) N3DSRenderer_logDiag(renderer);

@@ -1194,9 +1194,19 @@ void Runner_draw(Runner* runner) {
     rebuildDrawableCacheIfDirty(runner);
     int32_t drawableCount = (int32_t) arrlen(runner->cachedDrawables);
 
+    // Stereoscopic 3D: the depth of each drawable goes to the renderer, which may put far ones behind the screen.
+    Renderer* stereoRenderer = runner->renderer;
+    if (stereoRenderer != nullptr && stereoRenderer->stereoBeginView != nullptr) stereoRenderer->stereoBeginView(stereoRenderer);
+
     // Draw non-foreground backgrounds (behind everything)
-    if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0))
+    if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0)) {
+        if (stereoRenderer != nullptr) {
+            stereoRenderer->stereoDepthValid = true;
+            stereoRenderer->stereoDepth = INT32_MAX;
+        }
         drawGMS1Backgrounds(runner, false);
+        if (stereoRenderer != nullptr) stereoRenderer->stereoDepthValid = false;
+    }
 
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_BEGIN);
 
@@ -1254,6 +1264,10 @@ void Runner_draw(Runner* runner) {
 
         Drawable* d = &runner->cachedDrawables[i++];
         lastProcessedDrawKey = drawableKey(d);
+        if (stereoRenderer != nullptr) {
+            stereoRenderer->stereoDepthValid = true;
+            stereoRenderer->stereoDepth = d->depth;
+        }
 
         if (d->type != DRAWABLE_TILE) tileLayerCached = false;
         if (d->type == DRAWABLE_TILE) {
@@ -1486,6 +1500,8 @@ void Runner_draw(Runner* runner) {
             Runner_popLayerShader(runner, previousShader);
         }
     }
+
+    if (stereoRenderer != nullptr) stereoRenderer->stereoDepthValid = false;
 
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_END);
 
