@@ -966,18 +966,6 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
     return true;
 }
 
-// citro3d's context (base.c: C3D_Context __C3D_Context) starts with its GX command queue (internal.h). citro3d has
-// no call that starts the queue in a frame without waiting for it.
-extern gxCmdQueue_s __C3D_Context;
-
-// The left eye's drawing goes to the GPU now, instead of with the right eye's at the frame's end: the GPU draws it
-// while the CPU plays the frame back. (citro3d stops its queue as a frame begins and runs it at C3D_FrameEnd; a split
-// only adds the commands so far to it.)
-static void N3DSStereo_submitLeftEye(void) {
-    C3D_FrameSplit(0);
-    gxCmdQueueRun(&__C3D_Context);
-}
-
 // After the GUI, before the overlays: plays the frame back for the right eye. Returns whether the frame is in 3D.
 bool N3DSRenderer_stereoFinish(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
@@ -1024,8 +1012,6 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     gStereo.idleFrames = 0;
 
     N3DSRenderer_flushC2DQueue(renderer);
-    C2D_Flush();
-    N3DSStereo_submitLeftEye();
     bool endDepthValid = base->stereoDepthValid;
     C3D_RenderTarget* bottom = renderer->bottomTarget;
     renderer->bottomTarget = NULL; // the right eye's playback leaves the bottom screen alone
