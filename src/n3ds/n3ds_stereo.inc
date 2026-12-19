@@ -589,6 +589,24 @@ static void N3DSStereo_setShown(bool shown) {
     gStereo.shownLastFrame = shown;
 }
 
+static bool N3DSStereo_lastFrameShown(void) {
+    return gStereo.shownLastFrame;
+}
+
+// The pause screen's frozen top frame: its right eye drawn like the left one (top target and frozen picture swapped).
+static void N3DSStereo_swapFrozen(N3DSRenderer* renderer) {
+    C3D_RenderTarget* top = renderer->topTarget;
+    renderer->topTarget = renderer->topTargetRight;
+    renderer->topTargetRight = top;
+    C3D_Tex tex = renderer->frozenTop;
+    renderer->frozenTop = renderer->frozenTopRight;
+    renderer->frozenTopRight = tex;
+    Tex3DS_SubTexture sub = renderer->frozenTopSubtex;
+    renderer->frozenTopSubtex = renderer->frozenTopRightSubtex;
+    renderer->frozenTopRightSubtex = sub;
+    renderer->activeSceneTarget = N3DS_SCENE_TARGET_NONE;
+}
+
 // ---[ Split view ]---
 
 static bool N3DSStereo_isDependent(int32_t surfaceID);

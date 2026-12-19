@@ -383,6 +383,10 @@ typedef struct {
     C3D_Tex frozenTop;
     Tex3DS_SubTexture frozenTopSubtex;
     bool frozenTopValid;
+    // The right eye's frozen frame, when the frame frozen was shown in 3D.
+    C3D_Tex frozenTopRight;
+    Tex3DS_SubTexture frozenTopRightSubtex;
+    bool frozenTopRightValid;
     // The pause screen as last seen on its map page, shown on the bottom screen during play.
     C3D_Tex bottomShot;
     Tex3DS_SubTexture bottomShotSubtex;
@@ -538,6 +542,10 @@ static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, b
 static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surface);
 static void N3DSStereo_releaseRight(N3DSRenderer* renderer, N3DSSurface* surface);
 static void N3DSStereo_adjustSplitAlpha(const N3DSRenderer* renderer, GPU_BLENDFACTOR dst, GPU_BLENDFACTOR* srcA, GPU_BLENDFACTOR* dstA);
+static bool N3DSStereo_lastFrameShown(void);
+static void N3DSStereo_setShown(bool shown);
+static void N3DSStereo_swapFrozen(N3DSRenderer* renderer);
+bool N3DSRenderer_stereoEnabled(void);
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
@@ -5768,6 +5776,9 @@ static bool N3DSRenderer_copyScreen(C3D_RenderTarget* target, uint32_t w, uint32
 bool N3DSRenderer_captureFrozenTop(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     renderer->frozenTopValid = N3DSRenderer_copyScreen(renderer->topTarget, N3DS_TOP_WIDTH, N3DS_TOP_HEIGHT, &renderer->frozenTop, &renderer->frozenTopSubtex);
+    // The last frame was in 3D: the right eye's picture is kept too, so the pause stays in 3D.
+    renderer->frozenTopRightValid = renderer->frozenTopValid && N3DSStereo_lastFrameShown() &&
+        N3DSRenderer_copyScreen(renderer->topTargetRight, N3DS_TOP_WIDTH, N3DS_TOP_HEIGHT, &renderer->frozenTopRight, &renderer->frozenTopRightSubtex);
     return renderer->frozenTopValid;
 }
 
@@ -5790,6 +5801,29 @@ void N3DSRenderer_dropFrozenTop(Renderer* base) {
     renderer->frozenTopValid = false;
     if (renderer->frozenTop.data != NULL) C3D_TexDelete(&renderer->frozenTop);
     memset(&renderer->frozenTop, 0, sizeof(renderer->frozenTop));
+    renderer->frozenTopRightValid = false;
+    if (renderer->frozenTopRight.data != NULL) C3D_TexDelete(&renderer->frozenTopRight);
+    memset(&renderer->frozenTopRight, 0, sizeof(renderer->frozenTopRight));
+}
+
+// The frozen frame's right eye: between begin (true when there is one to show: 3D on, the slider up) and end, the top
+// screen's drawing (N3DSRenderer_drawFrozenTop and whatever goes over it) goes to the right eye.
+bool N3DSRenderer_beginFrozenRightEye(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    bool show = renderer->frozenTopRightValid && N3DSRenderer_stereoEnabled() && osGet3DSliderState() > 0.05f &&
+        renderer->topTargetRight != NULL;
+    N3DSStereo_setShown(show);
+    if (!show) return false;
+    N3DSRenderer_flushC2DQueue(renderer);
+    N3DSStereo_swapFrozen(renderer);
+    return true;
+}
+
+void N3DSRenderer_endFrozenRightEye(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    C2D_Flush();
+    N3DSRenderer_flushC2DQueue(renderer);
+    N3DSStereo_swapFrozen(renderer);
 }
 
 // Plain citro2d drawing in a screen's pixels, outside the game's own mapping (overlays drawn after the game). Draw

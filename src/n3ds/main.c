@@ -1035,6 +1035,11 @@ int main(int argc, char** argv) {
             if (paused) {
                 N3DSRenderer_drawFrozenTop(renderer);
                 N3DSAm2r_drawPausedBanner(renderer);
+                if (N3DSRenderer_beginFrozenRightEye(renderer)) {
+                    N3DSRenderer_drawFrozenTop(renderer);
+                    N3DSAm2r_drawPausedBanner(renderer);
+                    N3DSRenderer_endFrozenRightEye(renderer);
+                }
             }
             if (N3DSPause_inPlay() && N3DSLiveMap_available()) N3DSLiveMap_draw();
             else if (N3DSPause_showMapOnBottom()) N3DSRenderer_drawBottomSnapshot(renderer);
