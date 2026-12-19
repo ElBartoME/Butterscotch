@@ -755,6 +755,30 @@ static void N3DSAm2r_pauseLayout(void) {
     }
 }
 
+// Leaving the pause screen: the room the game goes back to (or the transition into it) starts at the end of this
+// frame, and its Room Start events set things up from the widescreen width (the camera's limit, which kept the
+// 426-wide view 53 pixels inside the room's edges, the backgrounds, the light map's size). They ran with the width
+// zeroed for the pause screen: after unpausing, the camera showed past the room's edges. The width is back before
+// the room change now.
+void N3DSAm2r_beforeRoomChange(void) {
+    if (!gAm2r.active || !gAm2r.pauseWidescreenSaved || gAm2r.runner == NULL) return;
+    int32_t target = gAm2r.runner->pendingRoom;
+    if (target < 0) return;
+    static int32_t subscreen = -2, transition = -2;
+    if (subscreen == -2) subscreen = N3DSGml_roomIndex("rm_subscreen");
+    if (transition == -2) transition = N3DSGml_roomIndex("rm_transition");
+    if (target == subscreen) return; // going into the pause screen
+    if (target == transition) {
+        double next = -1.0;
+        if (N3DSGml_getGlobal("targetroom", -1, &next) && (int32_t) next == subscreen) return;
+    }
+    Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
+    if (control == NULL) return;
+    gAm2r.pauseWidescreenSaved = false;
+    N3DSGml_setVar(control, "widescreen", gAm2r.pauseWidescreen);
+    N3DSGml_setVar(control, "widescreen_space", gAm2r.pauseWidescreenSpace);
+}
+
 static void N3DSAm2r_applyLighting(void) {
     N3DSAm2r_pauseLayout();
     N3DSAm2r_freeStaleLightMap();

@@ -1047,6 +1047,7 @@ int main(int argc, char** argv) {
         u64 roomChangeStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_ROOM_CHANGE);
+            N3DSAm2r_beforeRoomChange();
             Runner_handlePendingRoomChange(runner);
             renderer->vtable->flush(renderer);
         }
