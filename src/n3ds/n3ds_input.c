@@ -228,7 +228,10 @@ static u32 N3DSInput_filterChord(u32 held) {
         gMonitorToggle = true;
         gChordStart.history = gChordSelect.history = 0;
     }
-    gStartComing = start && !gRawStartPrev && !gChordLatched;
+    // Kept until N3DSPause_update takes it: with frameskip the input is read twice per drawn frame, and a press seen by
+    // the second read was cleared by the next frame's first read before the pause code saw it (a black paused frame).
+    if (start && !gRawStartPrev && !gChordLatched) gStartComing = true;
+    if (gChordLatched) gStartComing = false;
     gRawStartPrev = start;
     bool gameStart = N3DSInput_chordButton(&gChordStart, start);
     bool gameSelect = N3DSInput_chordButton(&gChordSelect, select);
@@ -240,7 +243,9 @@ static u32 N3DSInput_filterChord(u32 held) {
 }
 
 bool N3DSInput_startComing(void) {
-    return gStartComing;
+    bool coming = gStartComing;
+    gStartComing = false;
+    return (coming);
 }
 
 bool N3DSInput_takeMonitorToggle(void) {

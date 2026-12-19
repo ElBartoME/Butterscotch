@@ -573,7 +573,8 @@ bool N3DSPause_update(void) {
     gPause.inGame = gPause.roomSubscreen >= 0 && N3DSGml_getGlobal("ingame", -1, &inGame) && inGame != 0.0;
     // AM2R blanks the screen on the frame it leaves for the pause screen, so the frame to keep is taken when Start
     // goes into the input delay line (the game sees it a few frames later): the top screen still shows play.
-    if (!paused && N3DSInput_startComing() && N3DSRenderer_captureFrozenTop(gPause.renderer)) gPause.captureFrame = gPause.frame;
+    bool startComing = N3DSInput_startComing(); // taken every frame, so a press made while paused doesn't linger
+    if (!paused && startComing && N3DSRenderer_captureFrozenTop(gPause.renderer)) gPause.captureFrame = gPause.frame;
     if (!paused && gPause.captureFrame != 0 && gPause.frame - gPause.captureFrame > N3DS_PAUSE_CAPTURE_FRAMES) {
         N3DSRenderer_dropFrozenTop(gPause.renderer);
         gPause.captureFrame = 0;
