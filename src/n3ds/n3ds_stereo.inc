@@ -33,6 +33,8 @@
 
 #define N3DS_STEREO_RECORD_ALIGN 8u
 #define N3DS_STEREO_FAINT_ALPHA 0.5f
+#define N3DS_STEREO_UNREAD_FRAMES 30u
+#define N3DS_STEREO_UNREAD_RELEASE_FRAMES 120u
 #define N3DS_STEREO_CALL_DRAW 1u
 #define N3DS_STEREO_CALL_CLEAR 2u
 #define N3DS_STEREO_CALL_COPY 4u
@@ -827,7 +829,7 @@ static void N3DSStereo_endView(Renderer* base) {
 // view's near draws made before it started, and the calls recorded / drawn again for the right eye.
 void N3DSRenderer_stereoStatus(char* out, size_t size) {
     if (!gStereo.shownLastFrame || gStereo.lastSplitReason == NULL) {
-        snprintf(out, size, "h%lu 3D off", (unsigned long) gHidden.lastDropped);
+        snprintf(out, size, "h%lu 3D off v%lu", (unsigned long) gHidden.lastDropped, (unsigned long) (vramSpaceFree() / 1024u));
         return;
     }
     snprintf(out, size, "h%lu 3D %s%s b%lu %lu/%lu f%lu v%lu", (unsigned long) gHidden.lastDropped, gStereo.lastSplitReason,
@@ -919,11 +921,29 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
     }
     // Drawn into this frame: a surface that differs keeps (or gets) its right-eye copy; one that doesn't is marked so
     // the next frames make it none.
+    uint32_t now = renderer->frameSequence;
     for (size_t i = 0; i < surfaceCount; i++) {
-        if (!written[i]) continue;
         N3DSSurface* surface = N3DSRenderer_getSurface(renderer, (int32_t) i);
         if (surface == NULL) continue;
+        if (!written[i]) {
+            surface->writeStreak = 0;
+            // A right-eye copy kept from an earlier frame that the right eye hasn't read for a while (AM2R's
+            // transition picture, long after the transition) gives its VRAM back.
+            if (surface->rightTarget != NULL && now - surface->rightReadFrame > N3DS_STEREO_UNREAD_RELEASE_FRAMES &&
+                now - surface->lastWriteFrame > N3DS_STEREO_UNREAD_RELEASE_FRAMES) {
+                N3DSStereo_releaseRight(renderer, surface);
+            }
+            continue;
+        }
+        surface->writeStreak = surface->lastWriteFrame == now - 1u ? surface->writeStreak + 1u : 1u;
+        surface->lastWriteFrame = now;
         surface->stereoDiffers = gStereo.eyeDependent[i] != 0;
+        // Drawn into every frame but never read by the right eye (AM2R's ripple copies the frame each frame and lays
+        // it over the liquid faintly, the left eye's copy for both): the right eye needn't draw it.
+        if (gStereo.eyeDependent[i] && surface->writeStreak > N3DS_STEREO_UNREAD_FRAMES &&
+            now - surface->rightReadFrame > N3DS_STEREO_UNREAD_FRAMES) {
+            gStereo.eyeDependent[i] = 0;
+        }
         if (gStereo.eyeDependent[i]) {
             surface->stereoIndependent = false;
             if (!surface->rightValid) {
@@ -1035,7 +1055,11 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
             discard = false;
         }
         renderer->stereoShiftX = header->factor > 0.0f ? floorf(rightShift * header->factor + 0.5f) : 0.0f;
-        if (draws) gStereo.replayedCalls++;
+        if (draws) {
+            gStereo.replayedCalls++;
+            N3DSSurface* source = sampled >= 0 ? N3DSRenderer_getSurface(renderer, sampled) : NULL;
+            if (source != NULL) source->rightReadFrame = renderer->frameSequence;
+        }
         N3DSStereo_replayCall(base, header->fn, header + 1, &discard);
         renderer->stereoShiftX = 0.0f;
     }

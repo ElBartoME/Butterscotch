@@ -336,6 +336,11 @@ typedef struct {
     // Its pixels differ for the right eye: a far layer, or a surface that differs, was drawn into it (this frame so
     // far, or the last frame it was drawn into). New surfaces don't.
     bool stereoDiffers;
+    // For its right-eye copy: the frame the right eye's playback last read it, and how many frames in a row it has
+    // been drawn into.
+    uint32_t rightReadFrame;
+    uint32_t writeStreak;
+    uint32_t lastWriteFrame;
 } N3DSSurface;
 
 typedef struct {
@@ -5499,6 +5504,7 @@ static int32_t N3DSRenderer_createSurface(Renderer* base, int32_t width, int32_t
     if (!N3DSRenderer_allocSurfaceTexture(renderer, surface, width, height)) return -1;
     surface->exists = true;
     surface->lastReadFrame = renderer->frameSequence; // a new surface counts as read: it is likely to be soon
+    surface->rightReadFrame = renderer->frameSequence;
     static uint32_t createLogs = 0;
 #ifdef N3DS_FRAME_PROFILER
     createLogs = 0;
