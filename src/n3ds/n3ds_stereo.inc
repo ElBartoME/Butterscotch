@@ -289,6 +289,12 @@ static void N3DSStereo_beginLiveCall(Renderer* base, uint32_t flags, int32_t sam
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     N3DSStereo_splitBeforeCall(renderer, flags, sampled);
     float factor = N3DSStereo_factor(renderer);
+    // Whether the target now differs per eye (copies: their destination is settled at the frame's end).
+    if ((flags & N3DS_STEREO_CALL_DRAW) != 0 && (flags & N3DS_STEREO_CALL_COPY) == 0) {
+        N3DSSurface* target = N3DSRenderer_getSurface(renderer, renderer->currentTargetSurface);
+        const N3DSSurface* source = sampled >= 0 ? N3DSRenderer_getSurface(renderer, sampled) : NULL;
+        if (target != NULL && (factor > 0.0f || (source != NULL && source->stereoDiffers))) target->stereoDiffers = true;
+    }
     if (factor > 0.0f) renderer->stereoShiftX = -floorf(gStereo.shift * factor + 0.5f);
 }
 
@@ -736,10 +742,10 @@ static void N3DSStereo_endSplit(N3DSRenderer* renderer, size_t end) {
 }
 
 static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled) {
-    // A surface with a right-eye copy looks different to each eye (AM2R's transition picture): drawing it belongs to
-    // each eye's own drawing, not to the fg layer both eyes share.
+    // A surface that differs per eye (AM2R's transition picture): drawing it belongs to each eye's own drawing, not to
+    // the fg layer both eyes share.
     const N3DSSurface* source = sampled >= 0 ? N3DSRenderer_getSurface(renderer, sampled) : NULL;
-    bool sampledDiffers = source != NULL && source->rightValid && source->rightTarget != NULL;
+    bool sampledDiffers = source != NULL && source->stereoDiffers;
     if (gStereo.activeSplit >= 0) {
         int32_t surface = gStereo.splits[gStereo.activeSplit].surface;
         bool intoView = (flags & N3DS_STEREO_CALL_DRAW) != 0 && renderer->currentTargetSurface == surface;
@@ -902,6 +908,7 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
         if (!written[i]) continue;
         N3DSSurface* surface = N3DSRenderer_getSurface(renderer, (int32_t) i);
         if (surface == NULL) continue;
+        surface->stereoDiffers = gStereo.eyeDependent[i] != 0;
         if (gStereo.eyeDependent[i]) {
             surface->stereoIndependent = false;
             if (!surface->rightValid) {

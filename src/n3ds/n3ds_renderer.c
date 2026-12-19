@@ -333,6 +333,9 @@ typedef struct {
     // is drawn for nothing (N3DSStereo_dropDraw).
     uint32_t lastReadFrame;
     uint32_t lastViewFrame; // the frame a view last drew into it
+    // Its pixels differ for the right eye: a far layer, or a surface that differs, was drawn into it (this frame so
+    // far, or the last frame it was drawn into). New surfaces don't.
+    bool stereoDiffers;
 } N3DSSurface;
 
 typedef struct {
