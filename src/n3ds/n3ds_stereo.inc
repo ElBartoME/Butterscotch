@@ -446,9 +446,10 @@ static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surfac
             surface->rightTexture.height != surface->texture.height || surface->rightTexture.fmt != surface->texture.fmt)) {
         N3DSStereo_releaseRight(renderer, surface);
     }
-    if (surface->stereoIndependent) return; // the same for both eyes (until it isn't: N3DSStereo_finish)
+    if (surface->stereoIndependent) return; // the same for both eyes (until it isn't: N3DSStereo_findDependent)
     if (!N3DSStereo_allocRight(renderer, surface)) {
-        gStereo.failed = true;
+        // No VRAM for it: this surface is shown flat (N3DSStereo_findDependent tries again at the frame's end).
+        surface->stereoIndependent = true;
         return;
     }
     if (surface->needsClear) {
@@ -477,8 +478,9 @@ static void N3DSStereo_restoreBound(N3DSRenderer* renderer, const N3DSStereoStat
 static void N3DSStereo_swapEyes(N3DSRenderer* renderer) {
     for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
         N3DSSurface* surface = &renderer->surfaces[i];
+        // A valid right-eye copy holds what the right eye sees: drawn this frame (it differs) or kept from an earlier
+        // one (a surface that differs and isn't drawn into now). Those that don't differ have none.
         if (!surface->exists || !surface->rightValid || surface->rightTarget == NULL) continue;
-        if (i >= arrlen(gStereo.eyeDependent) || !gStereo.eyeDependent[i]) continue; // the same for both eyes
         C3D_Tex tex = surface->texture;
         surface->texture = surface->rightTexture;
         surface->rightTexture = tex;
@@ -718,8 +720,6 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
         return;
     }
     N3DSSurface* view = N3DSRenderer_getSurface(renderer, gStereo.viewTarget);
-    // A view nothing on the screen showed last frame (AM2R 1.5's view 0) isn't drawn again for the right eye anyway.
-    if (view != NULL && view->stereoUnneeded) return;
     gStereo.viewDrawsBeforeSplit++;
     if (gStereo.viewSplitTried || !gStereo.splitEnabled || gStereo.splitCount >= N3DS_STEREO_MAX_SPLITS ||
         (flags & (N3DS_STEREO_CALL_CLEAR | N3DS_STEREO_CALL_COPY)) != 0 || sampled == gStereo.viewTarget ||
@@ -806,125 +806,81 @@ static bool N3DSStereo_isDependent(int32_t surfaceID) {
     return surfaceID >= 0 && surfaceID < (int32_t) arrlen(gStereo.eyeDependent) && gStereo.eyeDependent[surfaceID];
 }
 
-// Which surfaces the right eye sees differently: those a far layer was drawn into, and those that something already
-// different was drawn into (the view's surface into AM2R's screen surface, and so on). The rest (the light map, the HUD's
+// Which surfaces the right eye sees differently this frame: those a far layer was drawn into, and those that something
+// different was drawn into (the view's surface into AM2R's screen surface, and so on). Something different is a
+// surface that differs this frame, or one not drawn into this frame that keeps a right-eye copy from an earlier one
+// (AM2R shows its last widescreen picture, untouched, during a room transition). The rest (the light map, the HUD's
 // and Samus's surfaces, ...) are the same for both eyes: the playback skips drawing into them, and the right eye reads
-// the left eye's pixels. Returns false when a surface that needs a right-eye copy can't get one.
+// the left eye's pixels. A surface that differs but can't get a right-eye copy (VRAM) is shown flat.
 static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
     size_t surfaceCount = (size_t) arrlen(renderer->surfaces);
     arrsetlen(gStereo.eyeDependent, surfaceCount);
     if (surfaceCount > 0) memset(gStereo.eyeDependent, 0, surfaceCount);
-    // Calls come in drawing order, so one pass settles a chain that runs forwards; a second catches one that reads a
-    // surface before it is drawn into later in the frame (the next frame's reader).
-    for (int pass = 0; pass < 3; pass++) {
-        bool changed = false;
-        size_t at = 0, end = arrlenu(gStereo.records);
-        while (at + sizeof(N3DSStereoRecordHeader) <= end) {
-            const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
-            if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
-            int32_t sampled = -1, dest = header->target;
-            if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest) && dest >= 0 && (size_t) dest < surfaceCount &&
-                !gStereo.eyeDependent[dest] && (header->factor > 0.0f || N3DSStereo_isDependent(sampled))) {
-                gStereo.eyeDependent[dest] = 1;
-                changed = true;
-            }
-            at += header->size;
-        }
-        if (!changed) break;
-    }
-    // Of those, only the surfaces whose pixels reach the screen this frame (drawn into it, or into a surface that is,
-    // and so on) are drawn again: the right eye needs nothing else.
-    {
-        uint8_t* needed = NULL;
-        arrsetlen(needed, surfaceCount);
-        if (surfaceCount > 0) memset(needed, 0, surfaceCount);
-        // The application surface goes to the screen at the end of the frame (endFrameEnd) when the game lets it.
-        Runner* runner = renderer->base.runner;
-        if (runner != NULL && runner->usingAppSurface && runner->appSurfaceAutoDraw && runner->applicationSurfaceId >= 0 &&
-            (size_t) runner->applicationSurfaceId < surfaceCount) {
-            needed[runner->applicationSurfaceId] = 1;
-        }
-        for (int pass = 0; pass < 4; pass++) {
-            bool changed = false;
-            // Backwards: a surface is read after it is drawn, so one pass settles a chain.
-            size_t count = 0, scan = 0, endAt = arrlenu(gStereo.records);
-            while (scan + sizeof(N3DSStereoRecordHeader) <= endAt) {
-                const N3DSStereoRecordHeader* h = (const N3DSStereoRecordHeader*) (gStereo.records + scan);
-                if (h->size < sizeof(N3DSStereoRecordHeader) || scan + h->size > endAt) break;
-                scan += h->size;
-                count++;
-            }
-            // Offsets of the records, to walk them in reverse.
-            size_t* offsets = NULL;
-            arrsetlen(offsets, count);
-            scan = 0;
-            for (size_t k = 0; k < count; k++) {
-                offsets[k] = scan;
-                scan += ((const N3DSStereoRecordHeader*) (gStereo.records + scan))->size;
-            }
-            for (size_t k = count; k-- > 0;) {
-                const N3DSStereoRecordHeader* h = (const N3DSStereoRecordHeader*) (gStereo.records + offsets[k]);
-                int32_t sampled = -1, dest = h->target;
-                if (!N3DSStereo_callInfo(h->fn, h + 1, &sampled, &dest) || sampled < 0 || (size_t) sampled >= surfaceCount) continue;
-                bool destNeeded = dest == RENDER_TARGET_HOST_FRAMEBUFFER || (dest >= 0 && (size_t) dest < surfaceCount && needed[dest]);
-                if (destNeeded && !needed[sampled]) {
-                    needed[sampled] = 1;
-                    changed = true;
-                }
-            }
-            arrfree(offsets);
-            if (!changed) break;
-        }
-        for (size_t i = 0; i < surfaceCount; i++) {
-            if (!needed[i]) gStereo.eyeDependent[i] = 0;
-        }
-        // For the next frame's split views: drawn into but not shown.
-        size_t scan = 0, endAt = arrlenu(gStereo.records);
-        while (scan + sizeof(N3DSStereoRecordHeader) <= endAt) {
-            const N3DSStereoRecordHeader* h = (const N3DSStereoRecordHeader*) (gStereo.records + scan);
-            if (h->size < sizeof(N3DSStereoRecordHeader) || scan + h->size > endAt) break;
-            scan += h->size;
-            int32_t sampled = -1, dest = h->target;
-            if (!N3DSStereo_callInfo(h->fn, h + 1, &sampled, &dest)) continue;
-            N3DSSurface* surface = N3DSRenderer_getSurface(renderer, dest);
-            if (surface != NULL) surface->stereoUnneeded = !needed[dest];
-        }
-        arrfree(needed);
-    }
-
-    // Drawn into this frame: a surface that differs keeps (or gets) its right-eye copy; one that doesn't is marked so
-    // the next frames make it none.
-    bool ok = true;
-    size_t at = 0, end = arrlenu(gStereo.records);
-    while (at + sizeof(N3DSStereoRecordHeader) <= end) {
+    uint8_t* written = NULL;
+    arrsetlen(written, surfaceCount);
+    if (surfaceCount > 0) memset(written, 0, surfaceCount);
+    size_t end = arrlenu(gStereo.records);
+    for (size_t at = 0; at + sizeof(N3DSStereoRecordHeader) <= end;) {
         const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
         if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
         int32_t sampled = -1, dest = header->target;
-        if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest)) {
-            N3DSSurface* surface = N3DSRenderer_getSurface(renderer, dest);
-            if (surface != NULL) {
-                if (gStereo.eyeDependent[dest]) {
-                    surface->stereoIndependent = false;
-                    if (!surface->rightValid) {
-                        // It was the same for both eyes until now: the right eye starts from the left's pixels (as
-                        // they are after the left eye's drawing; the playback draws over them).
-                        if (N3DSStereo_allocRight(renderer, surface)) {
-                            N3DSStereo_gpuCopy(renderer, &surface->texture, surface->rightTarget);
-                            surface->rightNeedsClear = false;
-                            surface->rightValid = true;
-                        } else {
-                            ok = false;
-                        }
-                    }
-                } else if (!surface->stereoIndependent) {
-                    surface->stereoIndependent = true;
-                    N3DSStereo_releaseRight(renderer, surface);
-                }
-            }
+        if (N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest) && dest >= 0 && (size_t) dest < surfaceCount) {
+            written[dest] = 1;
         }
         at += header->size;
     }
-    return ok;
+    // Calls come in drawing order, so one pass settles a chain that runs forwards; more catch one that reads a surface
+    // before it is drawn into later in the frame.
+    for (int pass = 0; pass < 3; pass++) {
+        bool changed = false;
+        for (size_t at = 0; at + sizeof(N3DSStereoRecordHeader) <= end;) {
+            const N3DSStereoRecordHeader* header = (const N3DSStereoRecordHeader*) (gStereo.records + at);
+            if (header->size < sizeof(N3DSStereoRecordHeader) || at + header->size > end) break;
+            at += header->size;
+            int32_t sampled = -1, dest = header->target;
+            if (!N3DSStereo_callInfo(header->fn, header + 1, &sampled, &dest) || dest < 0 || (size_t) dest >= surfaceCount ||
+                gStereo.eyeDependent[dest]) {
+                continue;
+            }
+            bool sampledDiffers = false;
+            if (sampled >= 0 && (size_t) sampled < surfaceCount) {
+                const N3DSSurface* source = N3DSRenderer_getSurface(renderer, sampled);
+                sampledDiffers = gStereo.eyeDependent[sampled] ||
+                    (!written[sampled] && source != NULL && source->rightValid && source->rightTarget != NULL);
+            }
+            if (header->factor > 0.0f || sampledDiffers) {
+                gStereo.eyeDependent[dest] = 1;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+    // Drawn into this frame: a surface that differs keeps (or gets) its right-eye copy; one that doesn't is marked so
+    // the next frames make it none.
+    for (size_t i = 0; i < surfaceCount; i++) {
+        if (!written[i]) continue;
+        N3DSSurface* surface = N3DSRenderer_getSurface(renderer, (int32_t) i);
+        if (surface == NULL) continue;
+        if (gStereo.eyeDependent[i]) {
+            surface->stereoIndependent = false;
+            if (!surface->rightValid) {
+                // It was the same for both eyes until now: the right eye starts from the left's pixels (as they are
+                // after the left eye's drawing; the playback draws over them).
+                if (N3DSStereo_allocRight(renderer, surface)) {
+                    N3DSStereo_gpuCopy(renderer, &surface->texture, surface->rightTarget);
+                    surface->rightNeedsClear = false;
+                    surface->rightValid = true;
+                } else {
+                    gStereo.eyeDependent[i] = 0; // shown flat
+                }
+            }
+        } else if (!surface->stereoIndependent) {
+            surface->stereoIndependent = true;
+            N3DSStereo_releaseRight(renderer, surface);
+        }
+    }
+    arrfree(written);
+    return true;
 }
 
 // After the GUI, before the overlays: plays the frame back for the right eye. Returns whether the frame is in 3D.

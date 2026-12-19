@@ -184,7 +184,9 @@ can't be layered that way, such as the dark rooms' subtractive light, ends the s
 The runner reports each drawable's depth through `Renderer.stereoDepth` and calls `viewDrawBegin`/`viewDrawEnd`. Off on the pause screen,
 with the slider down, and for a frame whose right-eye copies don't fit in VRAM (logged); the 3D mode stays on for
 such a frame (both eyes see the left picture). A surface freed during a recorded frame is kept until the right eye has
-been drawn (AM2R frees its transition picture every frame). Debug monitor: `G` is the last frame's GPU time; `3D <split>
+been drawn (AM2R frees its transition picture every frame). A surface not drawn into in a frame keeps its right-eye
+copy (AM2R shows its last widescreen picture, untouched, during a room transition); one that differs but gets no
+right-eye copy (VRAM) is shown flat. Debug monitor: `G` is the last frame's GPU time; `3D <split>
 b<n> <drawn again>/<recorded>`. Details in `n3ds_stereo.inc`.
 
 ## Built-in scripts ("Fast scripts")
