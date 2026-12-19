@@ -148,6 +148,8 @@ static struct {
     uint32_t recordedCalls;
     uint32_t viewDrawsBeforeSplit;
     uint32_t lastViewDrawsBeforeSplit;
+    char splitDetail[48];      // what ended the split (debug monitor)
+    char lastSplitDetail[48];
     uint32_t flatSurfaces;     // this frame: surfaces shown flat for want of VRAM
     uint32_t lastFlatSurfaces;
 } gStereo = {
@@ -584,6 +586,7 @@ static void N3DSStereo_frameOpened(void) {
         gStereo.splits[i].surface = -1;
     }
     gStereo.splitReason = gStereo.splitEnabled ? "none" : "off";
+    gStereo.splitDetail[0] = '\0';
     gStereo.viewDrawsBeforeSplit = 0;
     gStereo.flatSurfaces = 0;
     gStereo.recording = renderer != NULL && gStereo.wanted && renderer->topTargetRight != NULL;
@@ -757,6 +760,13 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
             gStereo.splitReason = (flags & N3DS_STEREO_CALL_COPY) != 0 ? "copy" : sampled == surface ? "read"
                 : (flags & N3DS_STEREO_CALL_CLEAR) != 0 ? "clear" : N3DSStereo_factor(renderer) > 0.0f ? "far"
                 : sampledDiffers ? "eyes" : "blend";
+            if (sampledDiffers) {
+                Runner* runner = renderer->base.runner;
+                snprintf(gStereo.splitDetail, sizeof(gStereo.splitDetail), " s%ld %ux%u%s d%ld", (long) sampled,
+                    (unsigned) source->width, (unsigned) source->height,
+                    runner != NULL && sampled == runner->applicationSurfaceId ? " app" : "",
+                    renderer->base.stereoDepthValid ? (long) renderer->base.stereoDepth : -99999L);
+            }
             N3DSStereo_endSplit(renderer, gStereo.lastRecordOffset);
         }
         return;
@@ -816,7 +826,8 @@ void N3DSRenderer_stereoStatus(char* out, size_t size) {
         snprintf(out, size, "h%lu 3D off", (unsigned long) gHidden.lastDropped);
         return;
     }
-    snprintf(out, size, "h%lu 3D %s b%lu %lu/%lu f%lu v%lu", (unsigned long) gHidden.lastDropped, gStereo.lastSplitReason,
+    snprintf(out, size, "h%lu 3D %s%s b%lu %lu/%lu f%lu v%lu", (unsigned long) gHidden.lastDropped, gStereo.lastSplitReason,
+        gStereo.lastSplitDetail,
         (unsigned long) gStereo.lastViewDrawsBeforeSplit, (unsigned long) gStereo.lastReplayedCalls,
         (unsigned long) gStereo.lastRecordedCalls, (unsigned long) gStereo.lastFlatSurfaces,
         (unsigned long) (vramSpaceFree() / 1024u));
@@ -1026,6 +1037,7 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     }
     while (nextComposite < gStereo.splitCount) N3DSStereo_replayComposite(renderer, &gStereo.splits[nextComposite++]);
     gStereo.lastSplitReason = gStereo.splitReason;
+    memcpy(gStereo.lastSplitDetail, gStereo.splitDetail, sizeof(gStereo.lastSplitDetail));
     gStereo.lastRecordedCalls = gStereo.recordedCalls;
     gStereo.lastReplayedCalls = gStereo.replayedCalls;
     gStereo.lastViewDrawsBeforeSplit = gStereo.viewDrawsBeforeSplit;
