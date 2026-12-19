@@ -348,10 +348,14 @@ static void N3DSStereo_beginView(Renderer* base) {
     Runner* runner = base->runner;
     bool autoDrawn = runner != NULL && runner->usingAppSurface && runner->appSurfaceAutoDraw &&
         renderer->currentTargetSurface == runner->applicationSurfaceId;
+    // Only a view drawn every frame and never shown: one that comes back after a pause (AM2R's widescreen view after
+    // the pause screen) is drawn on its first frame, or its surface would show the picture from before.
     if (gHidden.enabled && surface != NULL && !autoDrawn && !renderer->hostOnBottom &&
-        renderer->frameSequence - surface->lastReadFrame > N3DS_HIDDEN_VIEW_FRAMES) {
+        renderer->frameSequence - surface->lastReadFrame > N3DS_HIDDEN_VIEW_FRAMES &&
+        renderer->frameSequence - surface->lastViewFrame <= 1u) {
         gHidden.viewHidden = true;
     }
+    if (surface != NULL) surface->lastViewFrame = renderer->frameSequence;
 }
 
 static bool N3DSStereo_replayTargetOk(Renderer* base, int32_t surfaceID) {

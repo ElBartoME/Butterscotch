@@ -332,6 +332,7 @@ typedef struct {
     // The frame (frameSequence) something last read this surface's pixels: a view drawn into a surface nobody reads
     // is drawn for nothing (N3DSStereo_dropDraw).
     uint32_t lastReadFrame;
+    uint32_t lastViewFrame; // the frame a view last drew into it
 } N3DSSurface;
 
 typedef struct {
