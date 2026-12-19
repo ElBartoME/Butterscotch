@@ -64,9 +64,10 @@ void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDep
 bool N3DSRenderer_stereoEnabled(void);
 void N3DSRenderer_stereoSetEnabled(bool enabled);
 void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
-// The pause screen's frozen top frame in 3D: draw it (and what goes over it) again between these when begin says so.
-bool N3DSRenderer_beginFrozenRightEye(Renderer* renderer);
-void N3DSRenderer_endFrozenRightEye(Renderer* renderer);
+// The top screen's overlays (the pause screen's frozen frame, the FPS counter, ...) in 3D: draw them again between
+// these when begin says so. frozen: the frozen frame is shown.
+bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);
+void N3DSRenderer_endRightEyeOverlay(Renderer* renderer, bool frozen);
 void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug monitor
 // Views drawn into a surface nothing reads are not drawn (their Draw events still run); on by default.
 void N3DSRenderer_setSkipHiddenViews(bool on);

@@ -1035,16 +1035,23 @@ int main(int argc, char** argv) {
             if (paused) {
                 N3DSRenderer_drawFrozenTop(renderer);
                 N3DSAm2r_drawPausedBanner(renderer);
-                if (N3DSRenderer_beginFrozenRightEye(renderer)) {
-                    N3DSRenderer_drawFrozenTop(renderer);
-                    N3DSAm2r_drawPausedBanner(renderer);
-                    N3DSRenderer_endFrozenRightEye(renderer);
-                }
             }
             if (N3DSPause_inPlay() && N3DSLiveMap_available()) N3DSLiveMap_draw();
             else if (N3DSPause_showMapOnBottom()) N3DSRenderer_drawBottomSnapshot(renderer);
             if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, paused);
             if (gFpsCounter) N3DSFpsCounter_draw(&fpsCounter, renderer, debugMonitor.displayedFps);
+            // The same top-screen overlays for the right eye when the top screen is in 3D (the frozen frame and the
+            // debug monitor while paused, the FPS counter).
+            bool topOverlays = paused || gFpsCounter;
+            if (topOverlays && N3DSRenderer_beginRightEyeOverlay(renderer, paused)) {
+                if (paused) {
+                    N3DSRenderer_drawFrozenTop(renderer);
+                    N3DSAm2r_drawPausedBanner(renderer);
+                    if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, true);
+                }
+                if (gFpsCounter) N3DSFpsCounter_draw(&fpsCounter, renderer, debugMonitor.displayedFps);
+                N3DSRenderer_endRightEyeOverlay(renderer, paused);
+            }
             renderer->vtable->flush(renderer);
         }
         // After the frame's drawing (all counted as draw): the room change, the renderer's texture collection and the

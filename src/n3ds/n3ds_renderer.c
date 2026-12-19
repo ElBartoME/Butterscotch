@@ -553,6 +553,7 @@ static void N3DSStereo_adjustSplitAlpha(const N3DSRenderer* renderer, GPU_BLENDF
 static bool N3DSStereo_lastFrameShown(void);
 static void N3DSStereo_setShown(bool shown);
 static void N3DSStereo_swapFrozen(N3DSRenderer* renderer);
+static void N3DSStereo_swapTop(N3DSRenderer* renderer);
 bool N3DSRenderer_stereoEnabled(void);
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
@@ -5815,24 +5816,31 @@ void N3DSRenderer_dropFrozenTop(Renderer* base) {
     memset(&renderer->frozenTopRight, 0, sizeof(renderer->frozenTopRight));
 }
 
-// The frozen frame's right eye: between begin (true when there is one to show: 3D on, the slider up) and end, the top
-// screen's drawing (N3DSRenderer_drawFrozenTop and whatever goes over it) goes to the right eye.
-bool N3DSRenderer_beginFrozenRightEye(Renderer* base) {
+// The top screen's overlays for the right eye: between begin (true when the top screen is in 3D this frame) and end,
+// top-screen drawing goes to the right eye. frozen: the pause screen's frozen frame is shown (its right eye is
+// drawn by N3DSRenderer_drawFrozenTop then, if it has one: 3D on, the slider up).
+bool N3DSRenderer_beginRightEyeOverlay(Renderer* base, bool frozen) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    bool show = renderer->frozenTopRightValid && N3DSRenderer_stereoEnabled() && osGet3DSliderState() > 0.05f &&
-        renderer->topTargetRight != NULL;
-    N3DSStereo_setShown(show);
-    if (!show) return false;
+    if (renderer->topTargetRight == NULL) return false;
+    if (frozen) {
+        bool show = renderer->frozenTopRightValid && N3DSRenderer_stereoEnabled() && osGet3DSliderState() > 0.05f;
+        N3DSStereo_setShown(show);
+        if (!show) return false;
+    } else if (!N3DSStereo_lastFrameShown()) {
+        return false;
+    }
     N3DSRenderer_flushC2DQueue(renderer);
-    N3DSStereo_swapFrozen(renderer);
+    if (frozen) N3DSStereo_swapFrozen(renderer);
+    else N3DSStereo_swapTop(renderer);
     return true;
 }
 
-void N3DSRenderer_endFrozenRightEye(Renderer* base) {
+void N3DSRenderer_endRightEyeOverlay(Renderer* base, bool frozen) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     C2D_Flush();
     N3DSRenderer_flushC2DQueue(renderer);
-    N3DSStereo_swapFrozen(renderer);
+    if (frozen) N3DSStereo_swapFrozen(renderer);
+    else N3DSStereo_swapTop(renderer);
 }
 
 // Plain citro2d drawing in a screen's pixels, outside the game's own mapping (overlays drawn after the game). Draw
