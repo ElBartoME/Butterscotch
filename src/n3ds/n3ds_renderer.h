@@ -58,6 +58,17 @@ C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getBottomTarget(Renderer* renderer);
 // Deletes surfaces freed during earlier frames. Call outside C3D_FrameBegin/End; all = everything (shutdown).
 void N3DSRenderer_collectGarbage(Renderer* renderer, bool all);
+// Stereoscopic 3D (far layers behind the screen; see n3ds_stereo.inc). Prepare before the frame's step, Finish after
+// its GUI (it draws the right eye; returns whether the frame is in 3D).
+void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift);
+bool N3DSRenderer_stereoEnabled(void);
+void N3DSRenderer_stereoSetEnabled(bool enabled);
+void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
+void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug monitor
+// Views drawn into a surface nothing reads are not drawn (their Draw events still run); on by default.
+void N3DSRenderer_setSkipHiddenViews(bool on);
+void N3DSRenderer_stereoPrepare(Renderer* renderer, bool gameOnTop);
+bool N3DSRenderer_stereoFinish(Renderer* renderer);
 void N3DSRenderer_logDiag(Renderer* renderer);
 // Stretch the game to the whole top screen (else integer scale, centred).
 void N3DSRenderer_setStretchToScreen(Renderer* renderer, bool stretch);

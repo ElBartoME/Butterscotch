@@ -264,6 +264,13 @@ struct Renderer {
     bool texFilter;
     BlendFactors blendFactors;
     int32_t cameraCurrent;
+    // The depth of what the runner is drawing in a view (Runner_draw), for renderers that put far layers behind the
+    // screen in stereoscopic 3D (3DS). stereoDepthValid is false outside a view's drawables.
+    bool stereoDepthValid;
+    int32_t stereoDepth;
+    // When set, called as a view's drawing (Runner_draw) starts, with the view's target bound, and as it ends.
+    void (*viewDrawBegin)(Renderer* renderer);
+    void (*viewDrawEnd)(Renderer* renderer);
 };
 
 // ===[ Shared Helpers (platform-agnostic) ]===

@@ -243,7 +243,9 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
     snprintf(sliceLine, sizeof(sliceLine), "IO %.1f  TX %.1f  FS %.1f  AU %.1f", t[N3DS_FT_IO], t[N3DS_FT_TEX], t[N3DS_FT_FS], t[N3DS_FT_AUDIO]);
     snprintf(vramLine, sizeof(vramLine), "VRAM %s/%s  AT %lu", vramUsed, vramTotal, (unsigned long) atlasPageCount);
     snprintf(ramLine, sizeof(ramLine), "RAM %s/%s  L %s", heapUsed, heapTotal, linearFree);
-    snprintf(unimplLine, sizeof(unimplLine), "UNIMPL %lu", (unsigned long) N3DS_unimplCount());
+    char stereoStatus[48];
+    N3DSRenderer_stereoStatus(stereoStatus, sizeof(stereoStatus));
+    snprintf(unimplLine, sizeof(unimplLine), "U%lu G %.1f %s", (unsigned long) N3DS_unimplCount(), N3DSRenderer_frameGpuMs(), stereoStatus);
     snprintf(roomLine, sizeof(roomLine), "R %.28s", roomName);
 
     N3DSRenderer_beginScreenOverlay(renderer, onTop);
@@ -884,6 +886,8 @@ int main(int argc, char** argv) {
         N3DSLiveMap_beginFrame();
         // Before the step: freezes the top screen when the pause screen opens and turns touches into its presses.
         bool paused = N3DSPause_update();
+        // Stereoscopic 3D for this frame: decided before the step, which may open the frame (and start its recording).
+        N3DSRenderer_stereoPrepare(renderer, !paused && !N3DSPause_isPaused());
         bool frameOpenBeforeStep = N3DSRenderer_frameIsOpen();
         u64 stepStartTick = svcGetSystemTick();
         {
@@ -1017,6 +1021,11 @@ int main(int argc, char** argv) {
             N3DS_ZONE(N3DS_ZONE_GUI);
             // AM2R 1.5 draws its HUD in window coordinates (it centres a 426-wide picture in the window itself).
             Runner_drawGUI(runner, gWindowW, gWindowH, ownGameW > 0 ? gWindowW : gameW, ownGameW > 0 ? gWindowH : gameH);
+        }
+        {
+            // The right eye (when the frame is in 3D): the frame's drawing played back with far layers moved.
+            N3DS_ZONE(N3DS_ZONE_GUI);
+            N3DSRenderer_stereoFinish(renderer);
         }
 #ifdef N3DS_DIAG_PATTERN
         if (runner->frameCount % 300 == 5) N3DSRenderer_logDiag(renderer);
