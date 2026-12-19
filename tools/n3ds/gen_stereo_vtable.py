@@ -133,7 +133,8 @@ for ret, name, params in entries:
     wrappers.extend("    " + s for s in store)
     wrappers.append("        }")
     wrappers.append("    }")
-    wrappers.append("    N3DSStereo_beginLiveCall(%s, %s, %s);" % (rend, flag_expr, sampled_arg if sampled_arg else "-1"))
+    alpha_arg = "alpha" if name in ("drawSurface", "drawSurfaceColor", "drawSurfaceTiled") else "1.0f"
+    wrappers.append("    N3DSStereo_beginLiveCall(%s, %s, %s, %s);" % (rend, flag_expr, sampled_arg if sampled_arg else "-1", alpha_arg))
     if ret == "void":
         wrappers.append("    %s;" % call)
         wrappers.append("    N3DSStereo_endLiveCall(%s);" % rend)

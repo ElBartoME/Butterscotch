@@ -32,6 +32,7 @@
 // after a couple of seconds without 3D.
 
 #define N3DS_STEREO_RECORD_ALIGN 8u
+#define N3DS_STEREO_FAINT_ALPHA 0.5f
 #define N3DS_STEREO_CALL_DRAW 1u
 #define N3DS_STEREO_CALL_CLEAR 2u
 #define N3DS_STEREO_CALL_COPY 4u
@@ -284,12 +285,13 @@ static const char* N3DSStereo_string(uint32_t at) {
 }
 
 // The live (left-eye) call: far layers move left; the split view starts or ends (see above).
-static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled);
+static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled, float alpha);
 
-static void N3DSStereo_beginLiveCall(Renderer* base, uint32_t flags, int32_t sampled) {
+// alpha: how opaque a drawn surface is (1 for other calls).
+static void N3DSStereo_beginLiveCall(Renderer* base, uint32_t flags, int32_t sampled, float alpha) {
     if (!N3DSStereo_isRecording()) return;
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    N3DSStereo_splitBeforeCall(renderer, flags, sampled);
+    N3DSStereo_splitBeforeCall(renderer, flags, sampled, alpha);
     float factor = N3DSStereo_factor(renderer);
     // Whether the target now differs per eye (copies: their destination is settled at the frame's end).
     if ((flags & N3DS_STEREO_CALL_DRAW) != 0 && (flags & N3DS_STEREO_CALL_COPY) == 0) {
@@ -744,11 +746,13 @@ static void N3DSStereo_endSplit(N3DSRenderer* renderer, size_t end) {
     N3DSStereo_rebindCurrent(renderer);
 }
 
-static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled) {
+static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, int32_t sampled, float alpha) {
     // A surface that differs per eye (AM2R's transition picture): drawing it belongs to each eye's own drawing, not to
-    // the fg layer both eyes share.
+    // the fg layer both eyes share. A faint one stays in the layer, with the left eye's pixels for both: AM2R's lava
+    // and water ripple lays a copy of the last frame over the liquid at 0.2, and ending the split there made the
+    // right eye draw the whole near part of those rooms again.
     const N3DSSurface* source = sampled >= 0 ? N3DSRenderer_getSurface(renderer, sampled) : NULL;
-    bool sampledDiffers = source != NULL && source->stereoDiffers;
+    bool sampledDiffers = source != NULL && source->stereoDiffers && alpha >= N3DS_STEREO_FAINT_ALPHA;
     if (gStereo.activeSplit >= 0) {
         int32_t surface = gStereo.splits[gStereo.activeSplit].surface;
         bool intoView = (flags & N3DS_STEREO_CALL_DRAW) != 0 && renderer->currentTargetSurface == surface;
