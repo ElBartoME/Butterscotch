@@ -1047,8 +1047,14 @@ int main(int argc, char** argv) {
         u64 roomChangeStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_ROOM_CHANGE);
-            N3DSAm2r_beforeRoomChange();
+            bool leftPause = N3DSAm2r_beforeRoomChange();
             Runner_handlePendingRoomChange(runner);
+            // Its next step centres the picture in the window it is told about (oControl's displayx): the widescreen
+            // width again, not the pause screen's 320, or the picture is drawn 53 pixels to the left for a frame.
+            if (leftPause && gWindowW != N3DS_TOP_SCREEN_W) {
+                int32_t width = N3DSAm2r_gameWidth();
+                if (width > 0) gWindowW = width;
+            }
             renderer->vtable->flush(renderer);
         }
         double roomChangeMs = N3DSProf_ms(svcGetSystemTick() - roomChangeStartTick);

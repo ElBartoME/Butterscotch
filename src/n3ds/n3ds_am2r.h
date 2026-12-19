@@ -18,8 +18,9 @@
 void N3DSAm2r_init(Runner* runner);
 // Once a frame, after the game's step.
 void N3DSAm2r_update(void);
-// Just before the runner's room change at the end of a frame.
-void N3DSAm2r_beforeRoomChange(void);
+// Just before the runner's room change at the end of a frame. True: the game leaves the pause screen and has its
+// widescreen width again.
+bool N3DSAm2r_beforeRoomChange(void);
 // "Paused" on the top screen (over the frozen game) while the pause screen is up.
 void N3DSAm2r_drawPausedBanner(Renderer* renderer);
 // The width the game lays its picture out for: 320 + oControl.widescreen_space while the Community Updates' own
