@@ -796,12 +796,6 @@ void N3DSAm2rNative_init(Runner* runner) {
         uint32_t expected = N3DSAm2rNative_expectedHash(e->name);
         // draw_surface_map only wraps the game's code, whatever it is: no bytecode to match.
         e->matches = e->script == native_draw_surface_map || (expected != 0 && hash == expected);
-        // oWater Draw: the hash is not known yet (the host tool does not reproduce the device's); it is taken on trust
-        // for now and logged, to be filled in from a boot log.
-        if (!e->matches && expected == 0 && e->event == native_oWater_Draw_0) {
-            logInfo("AM2R natives: %s taken on trust (bytecode %08lx)\n", e->name, (unsigned long) hash);
-            e->matches = true;
-        }
         if (!e->matches) {
             logInfo("AM2R natives: %s left to the game's code (bytecode %08lx, written for %08lx)\n", e->name,
                 (unsigned long) hash, (unsigned long) expected);

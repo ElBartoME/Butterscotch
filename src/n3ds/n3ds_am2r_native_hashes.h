@@ -28,7 +28,7 @@ static uint32_t N3DSAm2rNative_expectedHash(const char* name) {
         { "gml_Object_oFXTrail_Draw_0", 0x59ad3a01 },
         { "gml_Object_oErisSegment_Draw_0", 0x914ebc7b },
         { "gml_Object_oWaterFXV2_Draw_0", 0xd53d8f59 },
-        { "gml_Object_oWater_Draw_0", 0 }, // not filled in yet: its bytecode hash is logged at boot
+        { "gml_Object_oWater_Draw_0", 0x06c129a6 },
     };
     for (size_t k = 0; k < sizeof(kHashes) / sizeof(kHashes[0]); k++) {
         if (strcmp(kHashes[k].name, name) == 0) return kHashes[k].hash;
