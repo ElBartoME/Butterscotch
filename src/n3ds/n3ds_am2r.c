@@ -73,7 +73,7 @@ typedef struct {
     Runner* runner;
     bool active;
     int32_t objOptionsMain, objOptionsDisplay, objOptionsExtras, objOptionsControl, objControl;
-    int32_t objMenuLabel, objOptionLR, objPauseOption, objWaterFX;
+    int32_t objMenuLabel, objOptionLR, objPauseOption, objWaterFX, objBackground, bgScreenGuide;
     int32_t objBeam, objMissile, objMissileExpl, objBombExpl, objPBombExpl;
     int32_t objMetroids[4];
     int32_t objCharacter;
@@ -394,6 +394,8 @@ void N3DSAm2r_init(Runner* runner) {
     gAm2r.objOptionLR = N3DSGml_objectIndex("oOptionLR");
     gAm2r.objPauseOption = N3DSGml_objectIndex("oPauseOption");
     gAm2r.objWaterFX = N3DSGml_objectIndex("oWaterFXV2");
+    gAm2r.objBackground = N3DSGml_objectIndex("oBackground");
+    gAm2r.bgScreenGuide = N3DSGml_backgroundIndex("bgScreenGuide");
     gAm2r.objBeam = N3DSGml_objectIndex("oBeam");
     gAm2r.objMissile = N3DSGml_objectIndex("oMissile");
     gAm2r.objMissileExpl = N3DSGml_objectIndex("oMissileExpl");
@@ -984,6 +986,27 @@ static void N3DSAm2r_applyCheats(void) {
     }
 }
 
+// ===[ Covered room backgrounds ]===
+// Most rooms show bgScreenGuide (an opaque 320x240 layout guide) as their room background, and oBackground (depth
+// 1000, the first thing drawn) then tiles an opaque backdrop over the whole view: the guide and the view's clear are
+// a screen of GPU work each (two in 3D) that is never seen. When oBackground's first layer is tiled, untransparent and
+// opaque, the runner leaves them out.
+static void N3DSAm2r_checkCoveredBackgrounds(void) {
+    Runner* runner = gAm2r.runner;
+    bool covered = false;
+    Instance* bg = gAm2r.objBackground >= 0 ? N3DSGml_firstInstance(gAm2r.objBackground) : NULL;
+    double bgno = 0.0, bgid = -1.0, tile = 0.0, alpha = 0.0, xscale = 0.0, yscale = 0.0;
+    if (bg != NULL && bg->active && bg->visible && N3DSGml_getVar(bg, "bgno", &bgno) && bgno >= 1.0 &&
+        N3DSGml_getVarElement(bg, "bgid", 0, &bgid) && bgid >= 0.0 && (int32_t) bgid != gAm2r.bgScreenGuide &&
+        N3DSGml_getVarElement(bg, "tile", 0, &tile) && tile == 1.0 && N3DSGml_getVarElement(bg, "alpha", 0, &alpha) &&
+        alpha >= 0.999 && N3DSGml_getVarElement(bg, "xscale", 0, &xscale) && xscale > 0.0 &&
+        N3DSGml_getVarElement(bg, "yscale", 0, &yscale) && yscale > 0.0 && runner->renderer != NULL) {
+        int32_t tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid);
+        covered = tpag >= 0 && N3DSRenderer_isTPAGOpaque(runner->renderer, tpag);
+    }
+    runner->backBackgroundsCovered = covered;
+}
+
 // ===[ Water / lava ripple filter ]===
 
 static void N3DSAm2r_dropWaterFilter(void) {
@@ -1113,6 +1136,7 @@ void N3DSAm2r_update(void) {
     N3DSAm2r_stopStraySpinLoops();
     N3DSAm2r_skipPauseFades();
     N3DSAm2r_checkWidescreenSurface();
+    N3DSAm2r_checkCoveredBackgrounds();
     if (!N3DSAm2rNative_rippleReady()) N3DSAm2r_dropWaterFilter();
     N3DSAm2r_hideKeyboardRow();
     double inGame = 0.0;

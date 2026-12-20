@@ -341,6 +341,22 @@ static void N3DSHidden_noteRead(Renderer* base, int32_t surfaceID) {
 }
 
 static bool N3DSHidden_dropDraw(Renderer* base, uint32_t flags) {
+    // The clear of the frame's first target (Runner_drawViews, before any view) when that is a hidden view's surface:
+    // AM2R 1.5 clears its application surface every frame and never shows it.
+    if (!gHidden.inView && (flags & N3DS_STEREO_CALL_CLEAR) != 0 && gHidden.enabled) {
+        N3DSRenderer* renderer = (N3DSRenderer*) base;
+        N3DSSurface* surface = N3DSRenderer_getSurface(renderer, renderer->currentTargetSurface);
+        Runner* runner = base->runner;
+        bool autoDrawn = runner != NULL && runner->usingAppSurface && runner->appSurfaceAutoDraw &&
+            renderer->currentTargetSurface == runner->applicationSurfaceId;
+        if (surface != NULL && !autoDrawn && !renderer->hostOnBottom &&
+            renderer->frameSequence - surface->lastReadFrame > N3DS_HIDDEN_VIEW_FRAMES &&
+            renderer->frameSequence - surface->lastViewFrame <= 1u) {
+            gHidden.dropped++;
+            return true;
+        }
+        return false;
+    }
     if (!gHidden.inView || !gHidden.viewHidden || (flags & N3DS_STEREO_CALL_COPY) != 0) return false;
     if (((N3DSRenderer*) base)->currentTargetSurface != gHidden.viewTarget) return false;
     gHidden.dropped++;

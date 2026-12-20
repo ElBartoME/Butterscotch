@@ -649,6 +649,7 @@ static void renderBackgroundElement(Runner* runner, RuntimeBackgroundElement* bg
 // Legacy GameMaker: Studio 1.x backgrounds
 static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
     if (runner->renderer == nullptr) return;
+    if (!foreground && runner->backBackgroundsCovered) return;
     DataWin* dataWin = runner->dataWin;
     float roomW = (float) runner->currentRoom->width;
     float roomH = (float) runner->currentRoom->height;
@@ -1674,7 +1675,7 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
 
                 Runner_surfaceSetTarget(runner, view->surfaceId);
 
-                if (runner->drawBackgroundColor)
+                if (runner->drawBackgroundColor && !runner->backBackgroundsCovered)
                     renderer->vtable->clearScreen(renderer, runner->currentRoom->backgroundColor, 1.0f);
 
                 runner->viewCurrent = (int32_t) vi;

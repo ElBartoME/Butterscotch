@@ -51,6 +51,8 @@ void N3DSRenderer_importReadAhead(Renderer* renderer);
 void N3DSRenderer_frameGate(void);
 void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (comparisons)
 void N3DSRenderer_frameEnd(void);
+// Every pixel of the texture page item is opaque (known once its page has been loaded; false until then).
+bool N3DSRenderer_isTPAGOpaque(Renderer* renderer, int32_t tpagIndex);
 bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);

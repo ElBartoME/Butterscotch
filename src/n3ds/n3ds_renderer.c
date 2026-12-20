@@ -564,6 +564,8 @@ static bool gInOwnClear;
 static C3D_RenderTarget* gHookTarget;
 static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent);
 static void N3DSHook_forgetTarget(C3D_RenderTarget* target);
+static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int32_t usedH);
+static bool gScissorSurfaces = true;
 static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer);
 
 static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
@@ -3087,6 +3089,92 @@ static bool N3DSRenderer_resolveImage(N3DSRenderer* renderer, int32_t tpagIndex,
     return true;
 }
 
+// ===[ Opaque images ]===
+// Whether every pixel of a part of a loaded atlas page is fully opaque. Checked a whole 8x8 tile at a time (the
+// GPU's layout), so pixels of a neighbour sharing a tile count too: the answer can be "no" for an opaque image, never
+// "yes" for one with a see-through pixel. Row y of an image is row (height - 1 - y) of the texture (fillSubTexture).
+static bool N3DSRenderer_pageRectOpaque(const N3DSLoadedAtlasPage* page, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    const C3D_Tex* tex = &page->texture;
+    if (!page->ready || tex->data == NULL || w == 0 || h == 0 || page->height != tex->height) return false;
+    uint32_t texW = tex->width, texH = tex->height;
+    if (x + w > texW || y + h > texH) return false;
+    uint32_t bytesPerTile;
+    switch (tex->fmt) {
+        case GPU_RGB8: case GPU_RGB565: case GPU_ETC1: return true;
+        case GPU_RGBA8: bytesPerTile = 256; break;
+        case GPU_RGBA5551: case GPU_RGBA4: bytesPerTile = 128; break;
+        case GPU_ETC1A4: bytesPerTile = 64; break;
+        default: return false;
+    }
+    uint32_t row0 = texH - (y + h), row1 = texH - y; // texture rows, [row0, row1)
+    uint32_t tx0 = x / 8u, tx1 = (x + w + 7u) / 8u, ty0 = row0 / 8u, ty1 = (row1 + 7u) / 8u;
+    uint32_t tilesPerRow = texW / 8u;
+    const uint8_t* data = (const uint8_t*) tex->data;
+    for (uint32_t ty = ty0; ty < ty1; ty++) {
+        for (uint32_t tx = tx0; tx < tx1; tx++) {
+            const uint8_t* tile = data + (size_t) (ty * tilesPerRow + tx) * bytesPerTile;
+            switch (tex->fmt) {
+                case GPU_RGBA8:
+                    for (int i = 0; i < 64; i++) if (tile[i * 4] != 0xFF) return false;
+                    break;
+                case GPU_RGBA5551:
+                    for (int i = 0; i < 64; i++) if ((((const uint16_t*) tile)[i] & 1u) == 0) return false;
+                    break;
+                case GPU_RGBA4:
+                    for (int i = 0; i < 64; i++) if ((((const uint16_t*) tile)[i] & 0xFu) != 0xFu) return false;
+                    break;
+                case GPU_ETC1A4:
+                    // Four 4x4 blocks of 16 bytes: 8 bytes of 4-bit alphas, then the colour.
+                    for (int b = 0; b < 4; b++) {
+                        for (int i = 0; i < 8; i++) if (tile[b * 16 + i] != 0xFF) return false;
+                    }
+                    break;
+                default:
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Every pixel of the image (texture page item) is opaque. Remembered once known; false while its page isn't loaded.
+bool N3DSRenderer_isTPAGOpaque(Renderer* base, int32_t tpagIndex) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (renderer == NULL || tpagIndex < 0 || (uint32_t) tpagIndex >= renderer->atlasItemCount) return false;
+    static int8_t* known = NULL; // per item: 0 unknown, 1 opaque, -1 not
+    static uint32_t knownCount = 0;
+    if (known == NULL || knownCount != renderer->atlasItemCount) {
+        free(known);
+        known = (int8_t*) calloc(renderer->atlasItemCount, 1);
+        knownCount = known != NULL ? renderer->atlasItemCount : 0;
+        if (known == NULL) return false;
+    }
+    if (known[tpagIndex] != 0) return known[tpagIndex] > 0;
+    bool opaque = true;
+    if (N3DSRenderer_isFragmentedAtlasVersion(renderer->atlasVersion)) {
+        N3DSAtlasItemV3* item = &renderer->atlasItemsV3[tpagIndex];
+        uint32_t covered = 0;
+        for (uint32_t f = 0; f < item->fragmentCount && opaque; f++) {
+            const N3DSAtlasFragment* fragment = &renderer->atlasFragments[item->fragmentStart + f];
+            if ((uint32_t) fragment->atlasId >= renderer->atlasPageCount) return false;
+            const N3DSLoadedAtlasPage* page = &renderer->atlasPages[fragment->atlasId];
+            if (!page->ready) return false; // not known yet
+            opaque = N3DSRenderer_pageRectOpaque(page, fragment->x, fragment->y, fragment->width, fragment->height);
+            covered += (uint32_t) fragment->width * fragment->height;
+        }
+        // Trimmed (see-through parts not stored) when the pieces don't add up to the whole.
+        if (covered != (uint32_t) item->width * item->height) opaque = false;
+    } else {
+        N3DSAtlasItem* item = &renderer->atlasItems[tpagIndex];
+        if ((uint32_t) item->atlasId >= renderer->atlasPageCount) return false;
+        const N3DSLoadedAtlasPage* page = &renderer->atlasPages[item->atlasId];
+        if (!page->ready) return false;
+        opaque = N3DSRenderer_pageRectOpaque(page, item->x, item->y, item->width, item->height);
+    }
+    known[tpagIndex] = opaque ? 1 : -1;
+    return opaque;
+}
+
 static bool N3DSRenderer_getPageIndexForTPAG(N3DSRenderer* renderer, int32_t tpagIndex, uint32_t* outPageIndex) {
     if (tpagIndex < 0 || (uint32_t) tpagIndex >= renderer->atlasItemCount) return false;
 
@@ -5523,7 +5611,22 @@ bool __wrap_C3D_FrameDrawOn(C3D_RenderTarget* target) {
     // Still on the old target: its clear goes there before the switch.
     if (gPendingClearTarget != NULL && gPendingClearTarget != target) N3DSHook_drawPendingClear();
     gHookTarget = target;
-    return __real_C3D_FrameDrawOn(target);
+    bool ok = __real_C3D_FrameDrawOn(target);
+    // A new target draws everywhere until told otherwise (N3DSHook_scissorToUsed).
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    return ok;
+}
+
+// A surface's texture is a power of two (512x256 for a 426x240 surface): the GPU need not fill the part GML never
+// sees (a full-view quad covers it too). The image's top rows are the texture's last ones (fillSubTexture).
+static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int32_t usedH) {
+    if (!gScissorSurfaces || target == NULL || usedW <= 0 || usedH <= 0) return;
+    u32 texW = target->frameBuf.width, texH = target->frameBuf.height;
+    if ((u32) usedW >= texW && (u32) usedH >= texH) return;
+    if ((u32) usedW > texW) usedW = (int32_t) texW;
+    if ((u32) usedH > texH) usedH = (int32_t) texH;
+    C2D_Flush();
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, texH - (u32) usedH, (u32) usedW, texH);
 }
 
 bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {
@@ -5942,6 +6045,8 @@ static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, b
         renderer->targetH = (float) surface->height;
         C2D_SceneBegin(surface->target);
         renderer->activeSceneTarget = N3DS_SCENE_TARGET_SURFACE;
+        N3DSHook_scissorToUsed(surface->target, (int32_t) ceilf((float) surface->backedW * surface->storeScaleX),
+            (int32_t) ceilf((float) surface->backedH * surface->storeScaleY));
     }
     renderer->frameScaleX = 1.0f;
     renderer->frameScaleY = 1.0f;
