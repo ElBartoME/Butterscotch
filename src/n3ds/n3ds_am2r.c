@@ -41,7 +41,7 @@ enum { CHEATS_PAGE_TELEPORT = CHEAT_COUNT, CHEATS_PAGE_ROWS };
 enum { TELE_AREA, TELE_ROOM, TELE_GO, TELE_PAGE_ROWS };
 #define N3DS_AM2R_AREAS 10
 #define N3DS_AM2R_MAX_AREA_ROOMS 64
-enum { DISPLAY_ROW_FRAMESKIP, DISPLAY_ROW_NATIVE, DISPLAY_ROW_FPS, DISPLAY_ROW_LIGHTING, DISPLAY_ROW_EXIT, DISPLAY_ROW_COUNT };
+enum { DISPLAY_ROW_FRAMESKIP, DISPLAY_ROW_NATIVE, DISPLAY_ROW_FPS, DISPLAY_ROW_LIGHTING, DISPLAY_ROW_EARLY, DISPLAY_ROW_EXIT, DISPLAY_ROW_COUNT };
 // The Extras page wraps the game's own Extras page (EXTRAS_ROW_GAME) and holds Cheats.
 enum { EXTRAS_ROW_GAME, EXTRAS_ROW_CHEATS, EXTRAS_PAGE_ROWS };
 // Rows a page shows at once (the tip bar covers the rest of the screen); longer pages scroll.
@@ -530,11 +530,14 @@ static void N3DSAm2r_refreshPage(void) {
         if (fps != NULL) N3DSGml_setVarString(fps, "optext", N3DS_getFpsCounter() ? "ON" : "OFF");
         Instance* lighting = N3DSAm2r_pageRow(DISPLAY_ROW_LIGHTING);
         if (lighting != NULL) N3DSGml_setVarString(lighting, "optext", N3DSAm2rNative_lighting() ? "ON" : "OFF");
+        Instance* early = N3DSAm2r_pageRow(DISPLAY_ROW_EARLY);
+        if (early != NULL) N3DSGml_setVarString(early, "optext", N3DS_getEarlyGpu() ? "ON" : "OFF");
         const char* tip = selected == DISPLAY_ROW_FRAMESKIP ? "A steady 30 fps at full game speed (draws every other frame)"
             : selected == DISPLAY_ROW_NATIVE ? (N3DSAm2rNative_available() == 0 ? "Not available for this version of the game"
                 : "Busy game scripts run as built-in code: faster, same behaviour")
             : selected == DISPLAY_ROW_FPS ? "A small frame rate counter in the bottom-left corner"
             : selected == DISPLAY_ROW_LIGHTING ? "The dark rooms' light effect. OFF draws them fully lit, which is also faster"
+            : selected == DISPLAY_ROW_EARLY ? "Experimental: the GPU starts before the frame is done (faster, may crash). Always OFF at start"
             : "Back to the options";
         N3DSGml_setGlobalString("tiptext", tip);
         return;
@@ -571,11 +574,11 @@ static void N3DSAm2r_openPage(N3DSAm2rPage page, int32_t selected) {
     int count = N3DSAm2r_pageRowCount(page);
     for (int i = 0; i < count; i++) {
         bool lrRow = page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP || i == DISPLAY_ROW_NATIVE ||
-            i == DISPLAY_ROW_FPS || i == DISPLAY_ROW_LIGHTING) : page == PAGE_EXTRAS ? false : page == PAGE_TELEPORT ? i <= TELE_ROOM : i < CHEAT_COUNT;
+            i == DISPLAY_ROW_FPS || i == DISPLAY_ROW_LIGHTING || i == DISPLAY_ROW_EARLY) : page == PAGE_EXTRAS ? false : page == PAGE_TELEPORT ? i <= TELE_ROOM : i < CHEAT_COUNT;
         const char* label = i == count - 1 ? "Exit"
             : page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP ? "Frameskip"
                 : i == DISPLAY_ROW_NATIVE ? "Fast scripts" : i == DISPLAY_ROW_FPS ? "FPS counter"
-                : "Lighting")
+                : i == DISPLAY_ROW_EARLY ? "Early GPU start" : "Lighting")
             : page == PAGE_EXTRAS ? (i == EXTRAS_ROW_GAME ? "Game extras" : "Cheats")
             : page == PAGE_TELEPORT ? (i == TELE_AREA ? "Area" : i == TELE_ROOM ? "Room" : "Go")
             : i == CHEATS_PAGE_TELEPORT ? "Teleport" : kCheatLabels[i];
@@ -866,6 +869,9 @@ static void N3DSAm2r_updatePage(void) {
         N3DSAm2r_sfx(gAm2r.sndMenuSel);
     } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_LIGHTING && (menu1 || left || right)) {
         N3DSAm2rNative_setLighting(!N3DSAm2rNative_lighting());
+        N3DSAm2r_sfx(gAm2r.sndMenuSel);
+    } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_EARLY && (menu1 || left || right)) {
+        N3DS_setEarlyGpu(!N3DS_getEarlyGpu());
         N3DSAm2r_sfx(gAm2r.sndMenuSel);
     } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_FPS && (menu1 || left || right)) {
         N3DS_setFpsCounter(!N3DS_getFpsCounter());

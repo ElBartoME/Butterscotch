@@ -1794,11 +1794,32 @@ static bool N3DSRenderer_loadIndexed8Page(N3DSRenderer* renderer, N3DSLoadedAtla
     return true;
 }
 
+// ===[ Early GPU start ]===
+// citro3d holds a frame's commands back until C3D_FrameEnd (it stops its GX queue when the frame begins), so the
+// GPU draws a frame only after the CPU has built all of it: frame time = CPU drawing + GPU drawing. Started part-way
+// (N3DSRenderer_submitEarly, after the game's views), the GPU draws the first part while the CPU builds the rest.
+//  - The GPU reads command lists and vertices from linear memory: the CPU's data cache is written back first (the
+//    whole linear heap, as C3D_FrameEnd does), and the command list split off with GX_CMDLIST_FLUSH.
+//  - Once started, the queue runs whatever is added to it. Anything that would add a GX command of its own
+//    (N3DSRenderer_beforeGxCommand) submits the frame so far first, so that it runs after it, and before C3D_FrameEnd
+//    the queue is let finish and stopped, so that C3D_FrameEnd adds the rest, sets its buffer swaps and starts it.
+//  - The GPU is now reading while the CPU goes on: whatever frees or rewrites memory a submitted command may read
+//    (texture and target deletes, page loads) waits for the GPU first (N3DSRenderer_gpuBarrier).
+// citro3d's context (base.c: C3D_Context __C3D_Context) starts with its GX command queue (internal.h).
+extern gxCmdQueue_s __C3D_Context;
+static bool gEarlyStarted = false;
+extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
+
+void N3DSRenderer_gpuBarrier(void) {
+    if (gEarlyStarted) gxCmdQueueWait(&__C3D_Context, -1);
+}
+
 static bool N3DSRenderer_loadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
     N3DS_ZONE(N3DS_ZONE_PAGE_LOAD);
     if (pageIndex >= renderer->atlasPageCount) return false;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
     if (page->ready) return true;
+    N3DSRenderer_gpuBarrier(); // the page's memory may be one the GPU is still reading (an evicted page's)
 
     if (renderer->atlasVersion == N3DS_ATLAS_VERSION_RAW) {
         char assetPath[256];
@@ -5651,11 +5672,13 @@ void __real_C3D_TexDelete(C3D_Tex* tex);
 void __real_C3D_RenderTargetDelete(C3D_RenderTarget* target);
 
 void __wrap_C3D_TexDelete(C3D_Tex* tex) {
+    N3DSRenderer_gpuBarrier();
     if (tex != NULL) N3DSHook_forgetBuffer(tex->data);
     __real_C3D_TexDelete(tex);
 }
 
 void __wrap_C3D_RenderTargetDelete(C3D_RenderTarget* target) {
+    N3DSRenderer_gpuBarrier();
     N3DSHook_forgetTarget(target);
     __real_C3D_RenderTargetDelete(target);
 }
@@ -5789,6 +5812,7 @@ void __wrap_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, floa
 void __wrap_C2D_TargetClear(C3D_RenderTarget* target, u32 color) {
     if (gPendingClearTarget == target) gPendingClearTarget = NULL; // cleared anyway
     else N3DSHook_drawPendingClear();
+    N3DSRenderer_beforeGxCommand();
     __real_C2D_TargetClear(target, color);
     N3DSHook_targetCleared(target, (color >> 24) == 0u, color == 0u);
 }
@@ -7095,9 +7119,29 @@ void N3DSRenderer_frameGate(void) {
     N3DSGate_runDeferred();
 }
 
+void N3DSRenderer_submitEarly(void) {
+    if (!gFrameOpen) return;
+    C2D_Flush();
+    GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    // (Once running, the queue takes up what is added to it by itself.)
+    if (!gEarlyStarted) gxCmdQueueRun(&__C3D_Context);
+    gEarlyStarted = true;
+}
+
+void N3DSRenderer_beforeGxCommand(void) {
+    if (gEarlyStarted) N3DSRenderer_submitEarly();
+}
+
 void N3DSRenderer_frameEnd(void) {
     N3DSRenderer_frameGate();
     N3DSHook_drawPendingClear();
+    if (gEarlyStarted) {
+        C2D_Flush();
+        gxCmdQueueWait(&__C3D_Context, -1);
+        gxCmdQueueStop(&__C3D_Context);
+        gEarlyStarted = false;
+    }
     C3D_FrameEnd(0);
     gFrameOpen = false;
 }
