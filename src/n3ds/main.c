@@ -16,6 +16,7 @@
 #include "n3ds_cached_file_system.h"
 #include "n3ds_input.h"
 #include "n3ds_am2r.h"
+#include "n3ds_am2r_native.h"
 #include "n3ds_hwtest.h"
 #include "n3ds_livemap.h"
 #include "n3ds_pause.h"
@@ -1019,6 +1020,7 @@ int main(int argc, char** argv) {
             }
             runner->audioSystem->vtable->update(runner->audioSystem, dt);
         }
+        N3DSAm2rNative_flushGui(); // oControl's HUD drawing, held back so that the step could run before the GPU wait
         double stepMs = (double) (svcGetSystemTick() - stepStartTick) * 1000.0 / (double) SYSCLOCK_ARM11;
         bool frameOpenedInStep = !frameOpenBeforeStep && N3DSRenderer_frameIsOpen();
         N3DSRenderer_frameGate();

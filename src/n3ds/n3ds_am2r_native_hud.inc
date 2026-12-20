@@ -90,6 +90,10 @@ static const struct { int16_t bg, xoff; } kTankFrames[16] = {
 };
 
 static RValue native_draw_gui(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (N.guiState == 1) { // inside oControl's held-back HUD drawing: played later (N3DSAm2rNative_flushGui)
+        N.guiDraw = true;
+        return R(0.0);
+    }
     Instance* self = (Instance*) ctx->currentInstance;
     Instance* control = VM_findInstanceByTarget(ctx, N.objControl);
     Instance* character = VM_findInstanceByTarget(ctx, N.objCharacter);
