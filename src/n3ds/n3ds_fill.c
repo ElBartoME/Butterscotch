@@ -1,6 +1,7 @@
 // ===[ Fill counter (build option N3DS_FRAME_PROFILER) ]===
 // The 3DS GPU's cost is mostly the pixels it fills, and an emulator doesn't charge for them. So the profiler build
-// counts them: every citro2d draw (C2D_DrawImage, C2D_DrawRectangle, C2D_DrawTriangle, wrapped at link time) adds the
+// counts them: every citro2d draw (C2D_DrawImage, C2D_DrawRectangle, C2D_DrawTriangle; hooked at link time, see the
+// citro2d hooks in n3ds_renderer.c) adds the
 // area it covers, clipped to the target, under the thing being drawn (the instance's object, a tile depth, a room
 // background) or, outside the views, the frame phase. main.c logs the per-room totals ("Fill:" lines).
 
@@ -25,12 +26,8 @@ static bool gDumping;
 static uint32_t gDumpLines;
 static const char* gDumpKind = "";
 
-void __real_C2D_SceneSize(u32 width, u32 height, bool tilt);
-bool __real_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint);
-bool __real_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3);
-bool __real_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth);
-
-void __wrap_C2D_SceneSize(u32 width, u32 height, bool tilt) {
+// Called by the citro2d hooks in n3ds_renderer.c.
+void N3DSFill_onSceneSize(u32 width, u32 height, bool tilt) {
     if (gDumping && gDumpLines < 400) {
         gDumpLines++;
         logInfo("FillDump: -> target %lux%lu%s\n", (unsigned long) width, (unsigned long) height, tilt ? " (screen)" : "");
@@ -39,7 +36,6 @@ void __wrap_C2D_SceneSize(u32 width, u32 height, bool tilt) {
     gTargetW = (float) (tilt ? height : width);
     gTargetH = (float) (tilt ? width : height);
     gTargetScreen = tilt;
-    __real_C2D_SceneSize(width, height, tilt);
 }
 
 static int32_t N3DSFill_currentLabel(void) {
@@ -85,7 +81,7 @@ void N3DSFill_dumpFrame(bool on) {
     gDumpLines = 0;
 }
 
-bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {
+void N3DSFill_onImage(C2D_Image img, const C2D_DrawParams* params) {
     gDumpKind = img.tex != NULL ? (img.tex->width >= 256 && img.tex->height >= 256 ? "image(big tex)" : "image") : "image?";
     if (gDumping && img.tex != NULL && gDumpLines < 400) {
         logInfo("FillDump:   tex %ux%u fmt %d %s\n", (unsigned) img.tex->width, (unsigned) img.tex->height, (int) img.tex->fmt,
@@ -105,23 +101,20 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
             N3DSFill_add(x0, y0, x0 + w, y0 + h, w * h);
         }
     }
-    return __real_C2D_DrawImage(img, params, tint);
 }
 
-bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
+void N3DSFill_onRect(float x, float y, float w, float h) {
     gDumpKind = "rect";
     float x0 = w < 0.0f ? x + w : x, y0 = h < 0.0f ? y + h : y;
     N3DSFill_add(x0, y0, x0 + fabsf(w), y0 + fabsf(h), fabsf(w * h));
-    return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
 
-bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth) {
+void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float y2) {
     gDumpKind = "triangle";
     float minX = fminf(x0, fminf(x1, x2)), maxX = fmaxf(x0, fmaxf(x1, x2));
     float minY = fminf(y0, fminf(y1, y2)), maxY = fmaxf(y0, fmaxf(y1, y2));
     float area = 0.5f * fabsf((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
     N3DSFill_add(minX, minY, maxX, maxY, area);
-    return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
 }
 
 uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, double* offscreenPx, uint32_t* draws) {

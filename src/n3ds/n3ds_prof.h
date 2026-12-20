@@ -110,6 +110,11 @@ uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, doubl
 #define N3DS_FILL_LABEL(label) (gN3DSFillLabel = (label))
 // Log every draw (target, rect, texture) of the frames between on and off.
 void N3DSFill_dumpFrame(bool on);
+#include <citro2d.h>
+void N3DSFill_onSceneSize(u32 width, u32 height, bool tilt);
+void N3DSFill_onImage(C2D_Image img, const C2D_DrawParams* params);
+void N3DSFill_onRect(float x, float y, float w, float h);
+void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float y2);
 // Calls only, for things done thousands of times a frame: reading the clock is a syscall (and Azahar charges 150
 // cycles for each), so timing them would mostly measure the profiler. Their time stays in the enclosing zone.
 #define N3DS_ZONE_COUNT_ONLY(zone) (gN3DSZoneCalls[zone]++)

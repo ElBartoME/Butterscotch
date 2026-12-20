@@ -686,16 +686,19 @@ static void N3DSStereo_adjustSplitAlpha(const N3DSRenderer* renderer, GPU_BLENDF
 }
 
 // Lays an fg layer (premultiplied) over a target of the same size.
-static void N3DSStereo_composite(N3DSRenderer* renderer, C3D_Tex* layer, C3D_RenderTarget* dest) {
+// Only the part the surface uses (GML's size, e.g. 426x240 of a 512x256 texture): the rest is never read.
+static void N3DSStereo_composite(N3DSRenderer* renderer, C3D_Tex* layer, C3D_RenderTarget* dest, int32_t usedW, int32_t usedH) {
     N3DSRenderer_flushC2DQueue(renderer);
     Tex3DS_SubTexture sub;
     memset(&sub, 0, sizeof(sub));
-    sub.width = layer->width;
-    sub.height = layer->height;
+    if (usedW <= 0 || usedW > layer->width) usedW = layer->width;
+    if (usedH <= 0 || usedH > layer->height) usedH = layer->height;
+    sub.width = (u16) usedW;
+    sub.height = (u16) usedH;
     sub.left = 0.0f;
     sub.top = 1.0f;
-    sub.right = 1.0f;
-    sub.bottom = 0.0f;
+    sub.right = (float) usedW / (float) layer->width;
+    sub.bottom = 1.0f - (float) usedH / (float) layer->height;
     C2D_Image image = { .tex = layer, .subtex = &sub };
     C2D_SceneBegin(dest);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
@@ -758,7 +761,7 @@ static void N3DSStereo_endSplit(N3DSRenderer* renderer, size_t end) {
     }
     split->done = true;
     N3DSStereo_swapFg(view, split);
-    N3DSStereo_composite(renderer, &split->texture, view->target);
+    N3DSStereo_composite(renderer, &split->texture, view->target, view->width, view->height);
     N3DSStereo_rebindCurrent(renderer);
 }
 
@@ -828,7 +831,7 @@ static void N3DSStereo_replayComposite(N3DSRenderer* renderer, N3DSStereoSplit* 
     if (!split->done || !N3DSStereo_isDependent(split->surface)) return;
     N3DSSurface* view = N3DSRenderer_getSurface(renderer, split->surface);
     if (view == NULL || view->target == NULL || split->target == NULL) return;
-    N3DSStereo_composite(renderer, &split->texture, view->target);
+    N3DSStereo_composite(renderer, &split->texture, view->target, view->width, view->height);
     N3DSStereo_rebindCurrent(renderer);
 }
 
