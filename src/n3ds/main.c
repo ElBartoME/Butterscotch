@@ -943,7 +943,11 @@ int main(int argc, char** argv) {
     struct {
         uint32_t frames;
         double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs;
+        // Time from one frame's start to the next (the cadence the player sees): buckets and spread.
+        uint32_t interval[5];
+        double intervalSum, intervalSumSq;
     } roomStats = {0};
+    double intervalMs = 0.0;
     double statsMaxFrameMs = 0.0;
 
     while (aptMainLoop() && !runner->shouldExit) {
@@ -975,6 +979,7 @@ int main(int argc, char** argv) {
         }
         // delta_time is per step.
         runner->deltaTime = (int64_t) (frameStartNow - lastFrameStartTime) / 1000.0 / (double) stepsPerFrame;
+        intervalMs = (double) (frameStartNow - lastFrameStartTime) / 1.0e6;
         lastFrameStartTime = frameStartNow;
 
 #ifdef N3DS_FRAME_PROFILER
@@ -1066,6 +1071,13 @@ int main(int argc, char** argv) {
                     lastRoom->name, (unsigned long) roomStats.frames, n * 1000.0 / (roomStats.frameMs > 0.0 ? roomStats.frameMs : 1.0),
                     roomStats.stepMs / n, roomStats.waitMs / n, roomStats.drawMs / n, roomStats.frameMs / n, roomStats.worstMs,
                     roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n);
+                {
+                    double mean = roomStats.intervalSum / n;
+                    double var = roomStats.intervalSumSq / n - mean * mean;
+                    logInfo("Room pace: %s frame-to-frame under 15 ms: %lu, 15-18: %lu, 18-25: %lu, 25-40: %lu, over 40: %lu; mean %.2f ms, spread %.2f ms\n",
+                        lastRoom->name, (unsigned long) roomStats.interval[0], (unsigned long) roomStats.interval[1], (unsigned long) roomStats.interval[2],
+                        (unsigned long) roomStats.interval[3], (unsigned long) roomStats.interval[4], mean, var > 0.0 ? sqrt(var) : 0.0);
+                }
 #ifdef N3DS_FRAME_PROFILER
                 N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm, runner->dataWin);
 #endif
@@ -1243,6 +1255,9 @@ int main(int argc, char** argv) {
             roomStats.drawMs += drawMs;
             roomStats.frameMs += frameTimes[N3DS_FT_FRAME];
             roomStats.gpuMs += gpuMs;
+            roomStats.interval[intervalMs < 15.0 ? 0 : intervalMs < 18.0 ? 1 : intervalMs < 25.0 ? 2 : intervalMs < 40.0 ? 3 : 4]++;
+            roomStats.intervalSum += intervalMs;
+            roomStats.intervalSumSq += intervalMs * intervalMs;
             roomStats.flushes += (double) gN3DSProfFlushes;
             roomStats.instances += (double) arrlen(runner->instances);
             if (frameTimes[N3DS_FT_FRAME] > roomStats.worstMs) roomStats.worstMs = frameTimes[N3DS_FT_FRAME];
