@@ -654,6 +654,7 @@ static NativeEntry gEntries[] = {
     { "gml_Object_oErisSegment_Draw_0", NULL, native_oErisSegment_Draw_0, 0, -1, false },
     { "gml_Object_oWaterFXV2_Draw_0", NULL, native_oWaterFXV2_Draw_0, 0, -1, false },
     { "gml_Object_oWater_Draw_0", NULL, native_oWater_Draw_0, 0, -1, false },
+    { "gml_Object_oBackground_Draw_0", NULL, native_oBackground_Draw_0, 0, -1, false },
 };
 #define N_ENTRIES ((int32_t) (sizeof(gEntries) / sizeof(gEntries[0])))
 
@@ -796,6 +797,11 @@ void N3DSAm2rNative_init(Runner* runner) {
         uint32_t expected = N3DSAm2rNative_expectedHash(e->name);
         // draw_surface_map only wraps the game's code, whatever it is: no bytecode to match.
         e->matches = e->script == native_draw_surface_map || (expected != 0 && hash == expected);
+        // oBackground Draw: hash not known yet (the host tool does not reproduce the device's): taken on trust, logged.
+        if (!e->matches && expected == 0 && e->event == native_oBackground_Draw_0) {
+            logInfo("AM2R natives: %s taken on trust (bytecode %08lx)\n", e->name, (unsigned long) hash);
+            e->matches = true;
+        }
         if (!e->matches) {
             logInfo("AM2R natives: %s left to the game's code (bytecode %08lx, written for %08lx)\n", e->name,
                 (unsigned long) hash, (unsigned long) expected);

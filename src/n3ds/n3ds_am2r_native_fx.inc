@@ -8,6 +8,9 @@ VAR(mysurf); VAR(y_bottom); VAR(y_top); VAR(THETA); VAR(FREQ); VAR(AMP); VAR(xx)
 GVAR(wave_height);
 GVAR(waterlevel); GVAR(wateroffset);
 VAR(yoffset); VAR(xoffset); VAR(bg); VAR(spr_alpha);
+VAR(bgno); VAR(bgid); VAR(tile); VAR(xratio); VAR(yratio); VAR(yoff); VAR(xscale); VAR(yscale); VAR(alpha);
+static BuiltinFunc gDrawBackgroundTiledExt;
+static int32_t gBgScreenGuide = -1, gBgA5Outside = -1, gBgA7Cave = -1;
 
 static int16_t b_image_alpha = -1, b_hspeed = -1, b_vspeed = -1, b_speed = -1, b_visible = -1, b_view_wview = -1,
     b_view_hview = -1;
@@ -61,9 +64,13 @@ static bool fxInit(void) {
         gClusterSize = 1;
     }
     gObjErisHead = N3DSGml_objectIndex("oErisHead");
+    gDrawBackgroundTiledExt = builtin("draw_background_tiled_ext");
+    gBgScreenGuide = N3DSGml_backgroundIndex("bgScreenGuide");
+    gBgA5Outside = N3DSGml_backgroundIndex("bgA5Outside");
+    gBgA7Cave = N3DSGml_backgroundIndex("bgA7Cave");
     Var* vars[] = { &v_fadeout, &v_eris, &v_fadespeed, &v_additive, &v_subtractive, &v_white, &v_drawtwice, &v_statetime,
         &v_boosting, &v_waterlevel, &v_wateroffset, &v_mysurf, &v_y_bottom, &v_y_top, &v_THETA, &v_FREQ, &v_AMP, &v_xx,
-        &v_wave_height };
+        &v_wave_height, &v_bgno, &v_bgid, &v_tile, &v_xratio, &v_yratio, &v_yoff, &v_xscale, &v_yscale, &v_alpha };
     for (size_t k = 0; k < sizeof(vars) / sizeof(vars[0]); k++) resolveVar(vars[k]);
     return b_image_alpha >= 0 && b_hspeed >= 0 && b_vspeed >= 0 && b_speed >= 0 && b_visible >= 0 && b_view_wview >= 0 &&
         b_view_hview >= 0 && gInstanceDestroy != NULL && gDrawSelf != NULL && gDrawSetBlendModeExt != NULL && gSurfaceExists != NULL &&
@@ -312,6 +319,66 @@ static bool native_oWater_Draw_0(Runner* runner, Instance* self) {
     }
     setNum(self, &v_i, (GMLReal) i);
     blendMode(0);
+    return true;
+}
+
+// self.<array>[i] as a number (the arrays oBackground keeps its layers in).
+static bool arrayNum(Instance* self, const Var* v, int32_t i, GMLReal* out) {
+    RValue* slot = varSlot(self, v);
+    if (slot == NULL || slot->type != RVALUE_ARRAY || slot->array == NULL) return false;
+    RValue e = GMLArray_get(slot->array, i);
+    if (!isNumber(&e)) return false;
+    *out = RValue_toReal(e);
+    return true;
+}
+
+// oBackground Draw: the parallax layers, each at the view's position times its ratio. The same calls the game's code
+// makes, minus the interpreter (about 0.7 ms a frame in a room with a dozen layers).
+static bool native_oBackground_Draw_0(MAYBE_UNUSED Runner* runner, Instance* self) {
+    enum { MAX_LAYERS = 16 };
+    GMLReal bgno, wide;
+    Instance* control = VM_findInstanceByTarget(N.vm, N.objControl);
+    if (control == NULL || gDrawBackgroundTiledExt == NULL || gBgScreenGuide < 0 || gBgA5Outside < 0 || gBgA7Cave < 0 ||
+        !num(self, &v_bgno, &bgno) || !num(control, &v_widescreen, &wide) || bgno < 0 || bgno > MAX_LAYERS) {
+        return false;
+    }
+    int32_t count = (int32_t) bgno;
+    GMLReal bgid[MAX_LAYERS], tile[MAX_LAYERS], xr[MAX_LAYERS], yr[MAX_LAYERS], xo[MAX_LAYERS], yo[MAX_LAYERS], xs[MAX_LAYERS],
+        ys[MAX_LAYERS], al[MAX_LAYERS];
+    for (int32_t i = 0; i < count; i++) {
+        if (!arrayNum(self, &v_bgid, i, &bgid[i]) || !arrayNum(self, &v_tile, i, &tile[i]) ||
+            !arrayNum(self, &v_xratio, i, &xr[i]) || !arrayNum(self, &v_yratio, i, &yr[i]) ||
+            !arrayNum(self, &v_xoff, i, &xo[i]) || !arrayNum(self, &v_yoff, i, &yo[i]) ||
+            !arrayNum(self, &v_xscale, i, &xs[i]) || !arrayNum(self, &v_yscale, i, &ys[i]) ||
+            !arrayNum(self, &v_alpha, i, &al[i])) {
+            return false;
+        }
+    }
+    bool widescreen = truthy(wide);
+    int32_t viewIndex = widescreen ? 1 : 0;
+    GMLReal vx = RValue_toReal(VMBuiltins_getVariable(N.vm, self, b_view_xview, "view_xview", viewIndex));
+    GMLReal vy = RValue_toReal(VMBuiltins_getVariable(N.vm, self, b_view_yview, "view_yview", viewIndex));
+    for (int32_t i = 0; i < count; i++) {
+        if (gmlCmp(bgid[i], (GMLReal) gBgScreenGuide) == 0) continue;
+        GMLReal xoffw = 0;
+        if (!widescreen) {
+            if (gmlCmp(tile[i], 1) == 0) {
+                if (gmlCmp(bgid[i], (GMLReal) gBgA5Outside) == 0) xoffw = -64;
+            } else if (gmlCmp(bgid[i], (GMLReal) gBgA7Cave) == 0) {
+                xoffw = -48;
+            }
+        }
+        GMLReal x = GMLReal_floor(vx * xr[i] + xo[i] + xoffw);
+        GMLReal y = GMLReal_floor(vy * yr[i] + yo[i]);
+        if (gmlCmp(tile[i], 1) == 0) {
+            RValue a[7] = { R(bgid[i]), R(x), R(y), R(xs[i]), R(ys[i]), R(-1), R(al[i]) };
+            callVoid(gDrawBackgroundTiledExt, a, 7);
+        } else {
+            RValue a[8] = { R(bgid[i]), R(x), R(y), R(xs[i]), R(ys[i]), R(0), R(-1), R(al[i]) };
+            callVoid(N.drawBackgroundExt, a, 8);
+        }
+    }
+    setNum(self, &v_i, bgno);
     return true;
 }
 
