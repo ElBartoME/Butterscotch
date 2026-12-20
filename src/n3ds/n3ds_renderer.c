@@ -70,6 +70,8 @@ static inline bool Renderer_isFiniteFloat(float v) { return isfinite(v); }
 // whose pages don't fit re-import ten of them every few frames (a 14 ms hitch each time).
 #define N3DS_ATLAS_LINEAR_RESERVE_BYTES (3u * 1024u * 1024u)
 #define N3DS_ATLAS_IDLE_FRAMES 60u
+// Above reserve + this much free linear memory, idle pages are not evicted at all.
+#define N3DS_ATLAS_KEEP_IDLE_EXTRA_BYTES (6u * 1024u * 1024u)
 #define N3DS_MAX_CACHED_T3X_BYTES_OLD3DS (16u * 1024u * 1024u)
 #define N3DS_MAX_CACHED_T3X_BYTES_NEW3DS (32u * 1024u * 1024u)
 // Sprite read-ahead: when a sprite frame is drawn, the pages of its next frames are read in the background.
@@ -1921,6 +1923,10 @@ static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageI
 
     while (renderer->residentAtlasPageCount >= renderer->residentAtlasPageLimit ||
         renderer->residentAtlasVRAMBytes + pageBytes > renderer->residentAtlasVRAMLimitBytes) {
+        // Plenty of linear memory left: keep the idle pages too. A page used less often than once a second (an enemy,
+        // an effect) was evicted and read from the card again on its next use: a 25-45 ms stall every few seconds.
+        if (renderer->residentAtlasPageCount < renderer->residentAtlasPageLimit &&
+            linearSpaceFree() > N3DS_ATLAS_LINEAR_RESERVE_BYTES + N3DS_ATLAS_KEEP_IDLE_EXTRA_BYTES + pageBytes) break;
         if (N3DSRenderer_evictLRUPageIdle(renderer, pageIndex, N3DS_ATLAS_IDLE_FRAMES)) continue;
         if (renderer->residentAtlasPageCount < renderer->residentAtlasPageLimit &&
             linearSpaceFree() > N3DS_ATLAS_LINEAR_RESERVE_BYTES + pageBytes) break;
