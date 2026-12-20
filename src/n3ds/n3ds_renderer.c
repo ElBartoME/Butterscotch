@@ -3090,12 +3090,16 @@ static bool N3DSRenderer_resolveImage(N3DSRenderer* renderer, int32_t tpagIndex,
 }
 
 // ===[ Opaque images ]===
-// Whether every pixel of a part of a loaded atlas page is fully opaque. Checked a whole 8x8 tile at a time (the
-// GPU's layout), so pixels of a neighbour sharing a tile count too: the answer can be "no" for an opaque image, never
-// "yes" for one with a see-through pixel. Row y of an image is row (height - 1 - y) of the texture (fillSubTexture).
+// Whether every pixel of a part of a loaded atlas page is fully opaque. Pages are stored as the preprocessor wrote
+// them (tools/n3ds-preprocess/t3x.c): 8x8 tiles row by row from the image's top, the pixels of a tile in Morton
+// order (x bits even, y bits odd); ETC1A4 tiles are four 4x4 blocks (8 bytes of 4-bit alphas, then the colour).
+static inline uint32_t N3DSRenderer_morton(uint32_t x, uint32_t y) {
+    return (x & 1u) | ((y & 1u) << 1) | ((x & 2u) << 1) | ((y & 2u) << 2) | ((x & 4u) << 2) | ((y & 4u) << 3);
+}
+
 static bool N3DSRenderer_pageRectOpaque(const N3DSLoadedAtlasPage* page, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     const C3D_Tex* tex = &page->texture;
-    if (!page->ready || tex->data == NULL || w == 0 || h == 0 || page->height != tex->height) return false;
+    if (!page->ready || tex->data == NULL || w == 0 || h == 0) return false;
     uint32_t texW = tex->width, texH = tex->height;
     if (x + w > texW || y + h > texH) return false;
     uint32_t bytesPerTile;
@@ -3106,29 +3110,29 @@ static bool N3DSRenderer_pageRectOpaque(const N3DSLoadedAtlasPage* page, uint32_
         case GPU_ETC1A4: bytesPerTile = 64; break;
         default: return false;
     }
-    uint32_t row0 = texH - (y + h), row1 = texH - y; // texture rows, [row0, row1)
-    uint32_t tx0 = x / 8u, tx1 = (x + w + 7u) / 8u, ty0 = row0 / 8u, ty1 = (row1 + 7u) / 8u;
-    uint32_t tilesPerRow = texW / 8u;
     const uint8_t* data = (const uint8_t*) tex->data;
-    for (uint32_t ty = ty0; ty < ty1; ty++) {
-        for (uint32_t tx = tx0; tx < tx1; tx++) {
-            const uint8_t* tile = data + (size_t) (ty * tilesPerRow + tx) * bytesPerTile;
+    uint32_t tilesPerRow = texW / 8u;
+    for (uint32_t py = y; py < y + h; py++) {
+        for (uint32_t px = x; px < x + w; px++) {
+            const uint8_t* tile = data + (size_t) ((py / 8u) * tilesPerRow + px / 8u) * bytesPerTile;
+            uint32_t ix = px & 7u, iy = py & 7u;
             switch (tex->fmt) {
                 case GPU_RGBA8:
-                    for (int i = 0; i < 64; i++) if (tile[i * 4] != 0xFF) return false;
+                    if (tile[N3DSRenderer_morton(ix, iy) * 4u] != 0xFF) return false;
                     break;
                 case GPU_RGBA5551:
-                    for (int i = 0; i < 64; i++) if ((((const uint16_t*) tile)[i] & 1u) == 0) return false;
+                    if ((((const uint16_t*) tile)[N3DSRenderer_morton(ix, iy)] & 1u) == 0) return false;
                     break;
                 case GPU_RGBA4:
-                    for (int i = 0; i < 64; i++) if ((((const uint16_t*) tile)[i] & 0xFu) != 0xFu) return false;
+                    if ((((const uint16_t*) tile)[N3DSRenderer_morton(ix, iy)] & 0xFu) != 0xFu) return false;
                     break;
-                case GPU_ETC1A4:
-                    // Four 4x4 blocks of 16 bytes: 8 bytes of 4-bit alphas, then the colour.
-                    for (int b = 0; b < 4; b++) {
-                        for (int i = 0; i < 8; i++) if (tile[b * 16 + i] != 0xFF) return false;
-                    }
+                case GPU_ETC1A4: {
+                    const uint8_t* block = tile + ((iy / 4u) * 2u + ix / 4u) * 16u;
+                    uint32_t bx = ix & 3u, by = iy & 3u;
+                    uint8_t nibbles = block[2u * bx + by / 2u];
+                    if ((((by & 1u) ? nibbles >> 4 : nibbles) & 0xFu) != 0xFu) return false;
                     break;
+                }
                 default:
                     return false;
             }
@@ -6214,10 +6218,6 @@ void N3DSRenderer_setHostScreenBottom(Renderer* base, bool bottom) {
 
 #define N3DS_FROZEN_TEX_W 512
 #define N3DS_FROZEN_TEX_H 256
-
-static inline uint32_t N3DSRenderer_morton(uint32_t x, uint32_t y) {
-    return (x & 1u) | ((y & 1u) << 1) | ((x & 2u) << 1) | ((y & 2u) << 2) | ((x & 4u) << 2) | ((y & 4u) << 3);
-}
 
 // Copies the top screen's color buffer (the last finished frame: call right after C3D_FrameBegin, before anything
 // clears it) into a texture. The color buffer is the screen rotated 90 degrees in 8x8 Morton tiles; textures are

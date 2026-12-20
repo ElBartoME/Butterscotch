@@ -1004,6 +1004,15 @@ static void N3DSAm2r_checkCoveredBackgrounds(void) {
         int32_t tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid);
         covered = tpag >= 0 && N3DSRenderer_isTPAGOpaque(runner->renderer, tpag);
     }
+    // Once per room (and when it changes), for the log.
+    static int32_t loggedRoom = -1;
+    static int loggedCovered = -1;
+    if (runner->currentRoomIndex != loggedRoom || (int) covered != loggedCovered) {
+        loggedRoom = runner->currentRoomIndex;
+        loggedCovered = (int) covered;
+        logInfo("Backgrounds: room backgrounds %s (oBackground %s, bgno %.0f, first layer bg %.0f tile %.0f alpha %.2f)\n",
+            covered ? "covered, not drawn" : "drawn", bg != NULL ? "there" : "none", bgno, bgid, tile, alpha);
+    }
     runner->backBackgroundsCovered = covered;
 }
 
