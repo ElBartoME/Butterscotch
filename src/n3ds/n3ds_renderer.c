@@ -7113,6 +7113,8 @@ static double gFrameWaitMs, gFrameGpuMs;
 // waits for the next tick after the call; the gate is reached after the step or inside it, so a frame that passed its
 // tick lost most of another one, and frameskip missed 30 fps with a quarter of its time to spare.)
 static u32 gPacedTick[2];
+static u32 gTickDelta;
+static u64 gGateDoneTick;
 static bool gPaceLate = true;
 
 static void N3DSRenderer_paceFrame(void) {
@@ -7122,8 +7124,19 @@ static void N3DSRenderer_paceFrame(void) {
         now[0] = C3D_FrameCounter(0);
         now[1] = C3D_FrameCounter(1);
     }
+    gTickDelta = now[0] - gPacedTick[0];
     gPacedTick[0] = now[0];
     gPacedTick[1] = now[1];
+}
+
+// How the frame sits against the screen's refresh (for the log): the ticks since the previous frame was let in (1 = every
+// refresh got a new frame), and the time from being let in to the end of the frame's drawing.
+double N3DSRenderer_frameSpanMs(void) {
+    return (double) (svcGetSystemTick() - gGateDoneTick) * 1000.0 / (double) SYSCLOCK_ARM11;
+}
+
+uint32_t N3DSRenderer_tickDelta(void) {
+    return gTickDelta;
 }
 
 void N3DSRenderer_setPaceLate(bool on) {
@@ -7142,7 +7155,8 @@ void N3DSRenderer_frameGate(void) {
     } else {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     }
-    gFrameWaitMs = (double) (svcGetSystemTick() - start) * 1000.0 / (double) SYSCLOCK_ARM11;
+    gGateDoneTick = svcGetSystemTick();
+    gFrameWaitMs = (double) (gGateDoneTick - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();
     gFrameOpen = true;
     gEarlyDraws = 0;
