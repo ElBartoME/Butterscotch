@@ -108,6 +108,8 @@ extern int32_t gN3DSFillLabel;
 // The counts since the last take, biggest first (at most max entries), then cleared.
 uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, double* offscreenPx, uint32_t* draws);
 #define N3DS_FILL_LABEL(label) (gN3DSFillLabel = (label))
+// Log every draw (target, rect, texture) of the frames between on and off.
+void N3DSFill_dumpFrame(bool on);
 // Calls only, for things done thousands of times a frame: reading the clock is a syscall (and Azahar charges 150
 // cycles for each), so timing them would mostly measure the profiler. Their time stays in the enclosing zone.
 #define N3DS_ZONE_COUNT_ONLY(zone) (gN3DSZoneCalls[zone]++)

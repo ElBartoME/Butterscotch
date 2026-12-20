@@ -907,6 +907,10 @@ int main(int argc, char** argv) {
         }
 
         u64 frameStartTick = svcGetSystemTick();
+#ifdef N3DS_FRAME_PROFILER
+        // One frame of each room in full (FillDump: lines), once it has settled.
+        N3DSFill_dumpFrame(roomStats.frames == 200);
+#endif
         memset(gN3DSProfTicks, 0, sizeof(gN3DSProfTicks));
         gN3DSProfFlushes = 0;
         uint64_t frameStartNow = nowNanos();

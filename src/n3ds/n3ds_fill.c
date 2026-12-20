@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "n3ds_prof.h"
+#include "../log.h"
 
 int32_t gN3DSFillLabel = N3DS_FILL_NONE;
 
@@ -20,6 +21,9 @@ static bool gTargetScreen = true;
 static N3DSFillEntry gEntries[N3DS_FILL_MAX];
 static double gScreenPx, gOffscreenPx;
 static uint32_t gDraws;
+static bool gDumping;
+static uint32_t gDumpLines;
+static const char* gDumpKind = "";
 
 void __real_C2D_SceneSize(u32 width, u32 height, bool tilt);
 bool __real_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint);
@@ -27,6 +31,10 @@ bool __real_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 c
 bool __real_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth);
 
 void __wrap_C2D_SceneSize(u32 width, u32 height, bool tilt) {
+    if (gDumping && gDumpLines < 400) {
+        gDumpLines++;
+        logInfo("FillDump: -> target %lux%lu%s\n", (unsigned long) width, (unsigned long) height, tilt ? " (screen)" : "");
+    }
     // The screens' targets are linked (tilt): their buffers are rotated, 240x400 for the 400x240 top screen.
     gTargetW = (float) (tilt ? height : width);
     gTargetH = (float) (tilt ? width : height);
@@ -52,6 +60,11 @@ static void N3DSFill_add(float x0, float y0, float x1, float y1, float area) {
     else gOffscreenPx += px;
     gDraws++;
     int32_t label = N3DSFill_currentLabel();
+    if (gDumping && gDumpLines < 400) {
+        gDumpLines++;
+        logInfo("FillDump: %s label %ld target %s %.0fx%.0f rect %.0f,%.0f %.0fx%.0f = %.1f kpx\n", gDumpKind, (long) label,
+            gTargetScreen ? "screen" : "surface", gTargetW, gTargetH, x0, y0, bw, bh, px / 1000.0);
+    }
     uint32_t h = ((uint32_t) label * 2654435761u) % N3DS_FILL_MAX;
     for (uint32_t n = 0; n < N3DS_FILL_MAX; n++, h = (h + 1) % N3DS_FILL_MAX) {
         N3DSFillEntry* e = &gEntries[h];
@@ -67,7 +80,17 @@ static void N3DSFill_add(float x0, float y0, float x1, float y1, float area) {
     }
 }
 
+void N3DSFill_dumpFrame(bool on) {
+    gDumping = on;
+    gDumpLines = 0;
+}
+
 bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {
+    gDumpKind = img.tex != NULL ? (img.tex->width >= 256 && img.tex->height >= 256 ? "image(big tex)" : "image") : "image?";
+    if (gDumping && img.tex != NULL && gDumpLines < 400) {
+        logInfo("FillDump:   tex %ux%u fmt %d %s\n", (unsigned) img.tex->width, (unsigned) img.tex->height, (int) img.tex->fmt,
+            ((uintptr_t) img.tex->data >= 0x1F000000u && (uintptr_t) img.tex->data < 0x1F600000u) ? "vram" : "linear");
+    }
     if (params != NULL) {
         float w = fabsf(params->pos.w), h = fabsf(params->pos.h);
         float x0 = params->pos.x - params->center.x, y0 = params->pos.y - params->center.y;
@@ -86,12 +109,14 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
 }
 
 bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
+    gDumpKind = "rect";
     float x0 = w < 0.0f ? x + w : x, y0 = h < 0.0f ? y + h : y;
     N3DSFill_add(x0, y0, x0 + fabsf(w), y0 + fabsf(h), fabsf(w * h));
     return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
 
 bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth) {
+    gDumpKind = "triangle";
     float minX = fminf(x0, fminf(x1, x2)), maxX = fmaxf(x0, fmaxf(x1, x2));
     float minY = fminf(y0, fminf(y1, y2)), maxY = fmaxf(y0, fmaxf(y1, y2));
     float area = 0.5f * fabsf((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
