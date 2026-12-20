@@ -933,6 +933,14 @@ void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     float slider = N3DSInput_sliderState();
     gStereo.shift = gStereo.maxShift * slider;
     gStereo.wanted = gStereo.enabled && gameOnTop && gStereo.shift >= 0.5f && renderer != NULL && !renderer->hostOnBottom;
+    // The frame may already be open with this frame's wish unknown (leaving the pause screen: the room restore of the
+    // frame before touches the renderer, which opens the next frame, recorded as flat since 3D wasn't wanted yet).
+    // Nothing is drawn yet, so the recording starts now.
+    if (gStereo.wanted && !gStereo.recording && renderer != NULL && renderer->topTargetRight != NULL &&
+        N3DSRenderer_frameIsOpen() && arrlenu(gStereo.records) == 0) {
+        gStereo.recording = true;
+        N3DSStereo_captureState(renderer, &gStereo.startState);
+    }
 #ifdef N3DS_FRAME_PROFILER
     {
         static bool lastWanted = false;
@@ -1053,7 +1061,9 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     gStereo.recording = false;
     // The 3D mode stays on while 3D is wanted, even for a frame shown flat (citro3d then shows the left picture to both
     // eyes): turning it off and on again for one frame flickers.
-    N3DSStereo_setShown(gStereo.wanted && recorded);
+    // A frame that wasn't recorded (the frame opened before 3D was wanted) keeps the mode as it was: toggling it for one
+    // frame is the flicker.
+    N3DSStereo_setShown(gStereo.wanted && (recorded || gStereo.shownLastFrame));
     bool show = recorded && !gStereo.failed && !renderer->hostOnBottom && arrlenu(gStereo.records) > 0;
     N3DSStereoState endState;
     N3DSStereoBaseState endBase;
