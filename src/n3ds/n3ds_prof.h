@@ -88,10 +88,31 @@ static inline void N3DSZone_exit(int* zone) {
 }
 
 #define N3DS_ZONE(zone) int n3dsZone_ __attribute__((cleanup(N3DSZone_exit), unused)) = N3DSZone_enter(zone)
+
+// ===[ Fill counter (n3ds_fill.c) ]===
+// Pixels drawn, by what drew them. A label: an object index (>= 0), a tile depth, a room background, or a zone.
+#define N3DS_FILL_NONE INT32_MIN
+#define N3DS_FILL_MAX 256
+#define N3DS_FILL_ZONE(z) (-1 - (int32_t) (z))                    // -1 .. -32
+#define N3DS_FILL_BACKGROUND(i) (-100 - (int32_t) (i))            // -100 .. -199
+#define N3DS_FILL_TILES(depth) (-1000000 - (int32_t) (depth))     // tile depths up to +-900000
+#define N3DS_FILL_DRAW_BEGIN_END (-200)
+#define N3DS_FILL_STEREO (-201)                                   // the 3D layer's composite and copies
+typedef struct {
+    bool used;
+    int32_t label;
+    double screenPx, offscreenPx;
+    uint32_t draws;
+} N3DSFillEntry;
+extern int32_t gN3DSFillLabel;
+// The counts since the last take, biggest first (at most max entries), then cleared.
+uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, double* offscreenPx, uint32_t* draws);
+#define N3DS_FILL_LABEL(label) (gN3DSFillLabel = (label))
 // Calls only, for things done thousands of times a frame: reading the clock is a syscall (and Azahar charges 150
 // cycles for each), so timing them would mostly measure the profiler. Their time stays in the enclosing zone.
 #define N3DS_ZONE_COUNT_ONLY(zone) (gN3DSZoneCalls[zone]++)
 #else
+#define N3DS_FILL_LABEL(label) ((void) 0)
 #define N3DS_ZONE(zone) ((void) 0)
 #define N3DS_ZONE_COUNT_ONLY(zone) ((void) 0)
 #endif

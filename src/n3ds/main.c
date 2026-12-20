@@ -85,8 +85,43 @@ static const char* const gN3DSZoneNames[N3DS_ZONE_COUNT] = {
 };
 
 // The frame profiler's per-room report: each zone's exclusive time per frame, biggest first, then the GML profile.
-static void N3DS_logRoomProfile(const char* roomName, uint32_t frames, double gpuMs, VMContext* vm) {
+static void N3DS_logFill(uint32_t frames, DataWin* dataWin) {
+    N3DSFillEntry top[24];
+    double screenPx, offscreenPx;
+    uint32_t draws;
+    uint32_t n = N3DSFill_take(top, 24, &screenPx, &offscreenPx, &draws);
+    double f = (double) frames;
+    // One full top screen is 96 kpx (400x240).
+    logInfo("Fill: %.0f kpx/frame on screen + %.0f kpx into surfaces (%.1f + %.1f top screens), %.0f draws/frame; by source:\n",
+        screenPx / f / 1000.0, offscreenPx / f / 1000.0, screenPx / f / 96000.0, offscreenPx / f / 96000.0, (double) draws / f);
+    for (uint32_t i = 0; i < n; i++) {
+        char name[64];
+        int32_t label = top[i].label;
+        if (label >= 0) {
+            snprintf(name, sizeof(name), "%s", dataWin != NULL && (uint32_t) label < dataWin->objt.count ? dataWin->objt.objects[label].name : "object?");
+        } else if (label <= -1000 && label != N3DS_FILL_NONE) {
+            snprintf(name, sizeof(name), "tiles depth %ld", (long) (-1000000 - label));
+        } else if (label <= -100 && label > -200) {
+            snprintf(name, sizeof(name), "room background %ld", (long) (-100 - label));
+        } else if (label == N3DS_FILL_DRAW_BEGIN_END) {
+            snprintf(name, sizeof(name), "draw begin/end events");
+        } else if (label == N3DS_FILL_STEREO) {
+            snprintf(name, sizeof(name), "3D (layer composite, copies)");
+        } else if (label < 0 && label >= -N3DS_ZONE_COUNT) {
+            snprintf(name, sizeof(name), "[%s]", gN3DSZoneNames[-1 - label]);
+        } else {
+            snprintf(name, sizeof(name), "label %ld", (long) label);
+        }
+        double total = (top[i].screenPx + top[i].offscreenPx) / f;
+        if (total < 500.0 && i >= 8) break;
+        logInfo("Fill:   %6.1f kpx  (%5.1f screen, %5.1f surfaces)  %5.1f draws  %s\n", total / 1000.0,
+            top[i].screenPx / f / 1000.0, top[i].offscreenPx / f / 1000.0, (double) top[i].draws / f, name);
+    }
+}
+
+static void N3DS_logRoomProfile(const char* roomName, uint32_t frames, double gpuMs, VMContext* vm, DataWin* dataWin) {
     if (frames == 0) return;
+    N3DS_logFill(frames, dataWin);
     int order[N3DS_ZONE_COUNT];
     for (int i = 0; i < N3DS_ZONE_COUNT; i++) order[i] = i;
     for (int i = 1; i < N3DS_ZONE_COUNT; i++) {
@@ -956,7 +991,7 @@ int main(int argc, char** argv) {
                     roomStats.stepMs / n, roomStats.waitMs / n, roomStats.drawMs / n, roomStats.frameMs / n, roomStats.worstMs,
                     roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n);
 #ifdef N3DS_FRAME_PROFILER
-                N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm);
+                N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm, runner->dataWin);
 #endif
             }
             memset(&roomStats, 0, sizeof(roomStats));
@@ -1037,6 +1072,7 @@ int main(int argc, char** argv) {
             // The right eye (when the frame is in 3D): the frame's drawing played back with far layers moved.
             N3DS_ZONE(N3DS_ZONE_GUI);
             N3DSRenderer_stereoFinish(renderer);
+            N3DS_FILL_LABEL(N3DS_FILL_NONE);
         }
 #ifdef N3DS_DIAG_PATTERN
         if (runner->frameCount % 300 == 5) N3DSRenderer_logDiag(renderer);
@@ -1126,7 +1162,7 @@ int main(int argc, char** argv) {
         }
         if (N3DSHwtest_takeProfileRequest()) {
 #ifdef N3DS_FRAME_PROFILER
-            if (lastRoom != NULL) N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm);
+            if (lastRoom != NULL) N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm, runner->dataWin);
 #endif
             memset(&roomStats, 0, sizeof(roomStats));
         }

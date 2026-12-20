@@ -47,6 +47,10 @@ typedef struct {
     uint32_t snapshot; // index into gStereo.snapshots
     float factor;     // 0 (screen plane), 0.5 (half way), 1 (far)
     int32_t target;   // the target bound when the call was made
+#ifdef N3DS_FRAME_PROFILER
+    int32_t fillLabel; // what was being drawn (the fill counter's label)
+    int32_t pad;
+#endif
 } N3DSStereoRecordHeader;
 
 // The Renderer fields the 3DS renderer reads besides its arguments (draw_set_font and the like, the view's port, the
@@ -270,6 +274,9 @@ static void* N3DSStereo_push(Renderer* base, uint16_t fn, size_t argsSize) {
     header->snapshot = (uint32_t) (count - 1);
     header->factor = N3DSStereo_factor((N3DSRenderer*) base);
     header->target = ((N3DSRenderer*) base)->currentTargetSurface;
+#ifdef N3DS_FRAME_PROFILER
+    header->fillLabel = gN3DSFillLabel;
+#endif
     return header + 1;
 }
 
@@ -1067,9 +1074,13 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
             N3DSSurface* source = sampled >= 0 ? N3DSRenderer_getSurface(renderer, sampled) : NULL;
             if (source != NULL) source->rightReadFrame = renderer->frameSequence;
         }
+#ifdef N3DS_FRAME_PROFILER
+        gN3DSFillLabel = header->fillLabel;
+#endif
         N3DSStereo_replayCall(base, header->fn, header + 1, &discard);
         renderer->stereoShiftX = 0.0f;
     }
+    N3DS_FILL_LABEL(N3DS_FILL_STEREO);
     while (nextComposite < gStereo.splitCount) N3DSStereo_replayComposite(renderer, &gStereo.splits[nextComposite++]);
     gStereo.lastSplitReason = gStereo.splitReason;
     memcpy(gStereo.lastSplitDetail, gStereo.splitDetail, sizeof(gStereo.lastSplitDetail));

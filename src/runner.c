@@ -19,6 +19,9 @@
 #include "stb_ds.h"
 #ifdef N3DS_FRAME_PROFILER
 #include "n3ds/n3ds_prof.h"
+#define RUNNER_FILL_LABEL(label) N3DS_FILL_LABEL(label)
+#else
+#define RUNNER_FILL_LABEL(label) ((void) 0)
 #endif
 #ifdef __3DS__
 #include "n3ds/n3ds_am2r_native.h"
@@ -656,6 +659,7 @@ static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
         if (0 > bg->backgroundIndex) continue;
 
         int32_t tpagIndex = Renderer_resolveBackgroundTPAGIndex(dataWin, bg->backgroundIndex);
+        RUNNER_FILL_LABEL(N3DS_FILL_BACKGROUND(i));
 
         drawBackground(
             runner,
@@ -1208,6 +1212,7 @@ void Runner_draw(Runner* runner) {
         if (stereoRenderer != nullptr) stereoRenderer->stereoDepthValid = false;
     }
 
+    RUNNER_FILL_LABEL(N3DS_FILL_DRAW_BEGIN_END);
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_BEGIN);
 
     // Draw interleaved tiles and instances
@@ -1270,6 +1275,8 @@ void Runner_draw(Runner* runner) {
         }
 
         if (d->type != DRAWABLE_TILE) tileLayerCached = false;
+        if (d->type == DRAWABLE_TILE) RUNNER_FILL_LABEL(N3DS_FILL_TILES(d->depth));
+        else if (d->type == DRAWABLE_INSTANCE) RUNNER_FILL_LABEL(d->instance->objectIndex);
         if (d->type == DRAWABLE_TILE) {
             if (runner->renderer != nullptr) {
                 RoomTile* tile = &room->tiles[d->tileIndex];
@@ -1503,12 +1510,15 @@ void Runner_draw(Runner* runner) {
 
     if (stereoRenderer != nullptr) stereoRenderer->stereoDepthValid = false;
 
+    RUNNER_FILL_LABEL(N3DS_FILL_DRAW_BEGIN_END);
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_END);
 
     // Draw foreground backgrounds (in front of instances, behind GUI)
     drawGMS1Backgrounds(runner, true);
 
+    RUNNER_FILL_LABEL(N3DS_FILL_STEREO);
     if (stereoRenderer != nullptr && stereoRenderer->viewDrawEnd != nullptr) stereoRenderer->viewDrawEnd(stereoRenderer);
+    RUNNER_FILL_LABEL(N3DS_FILL_NONE);
 }
 
 // Open a GUI-space draw pass and remember its parameters so surface_reset_target can restore the GUI target + projection when the surface stack pops back to empty mid-pass.

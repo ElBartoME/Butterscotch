@@ -59,7 +59,10 @@ jobs:
 
       - name: Build
         run: |
-          tools/n3ds/build.sh build \
+          # Branches ending in -prof: the frame profiler (per-room zones and GML in log.txt).
+          prof=()
+          case "${GITHUB_REF_NAME}" in *-prof) prof=(-DN3DS_FRAME_PROFILER=ON -DENABLE_VM_GML_PROFILER=ON);; esac
+          tools/n3ds/build.sh build "${prof[@]}" \
             -DN3DS_TOOLS_DIR=/opt/n3ds-tools \
             "-DBUTTERSCOTCH_COMMIT_HASH=${{ steps.commit-info.outputs.hash }}" \
             "-DBUTTERSCOTCH_COMMIT_DATE=${{ steps.commit-info.outputs.date }}"

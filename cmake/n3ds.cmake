@@ -65,6 +65,9 @@ endif()
 option(N3DS_FRAME_PROFILER "Per-room frame profile in log.txt: zones, GPU time, GML (also turn on ENABLE_VM_GML_PROFILER)" OFF)
 if(N3DS_FRAME_PROFILER)
     target_compile_definitions(butterscotch PRIVATE N3DS_FRAME_PROFILER)
+    # The fill counter (src/n3ds/n3ds_fill.c) sees every citro2d draw.
+    target_link_options(butterscotch PRIVATE -Wl,--wrap=C2D_DrawImage -Wl,--wrap=C2D_DrawRectangle
+        -Wl,--wrap=C2D_DrawTriangle -Wl,--wrap=C2D_SceneSize)
 endif()
 option(N3DS_NO_TILE_CULL "Draw every room tile, no culling (debug)" OFF)
 if(N3DS_NO_TILE_CULL)
