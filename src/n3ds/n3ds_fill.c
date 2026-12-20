@@ -90,8 +90,6 @@ void N3DSFill_onImage(C2D_Image img, const C2D_DrawParams* params) {
     if (params != NULL) {
         float w = fabsf(params->pos.w), h = fabsf(params->pos.h);
         float x0 = params->pos.x - params->center.x, y0 = params->pos.y - params->center.y;
-        if (params->pos.w < 0.0f) x0 -= w;
-        if (params->pos.h < 0.0f) y0 -= h;
         if (params->angle != 0.0f) {
             // Rotated: the box around the circle through the corners, at the true area.
             float r = sqrtf(w * w + h * h);
