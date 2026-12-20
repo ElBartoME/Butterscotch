@@ -812,7 +812,6 @@ static void N3DSStereo_splitBeforeCall(N3DSRenderer* renderer, uint32_t flags, i
     N3DSRenderer_flushC2DQueue(renderer);
     N3DSStereo_swapFg(view, split);
     split->layerTarget = view->target;
-    N3DSRenderer_beforeGxCommand();
     C3D_RenderTargetClear(view->target, C3D_CLEAR_ALL, 0, 0);
     split->surface = gStereo.viewTarget;
     split->start = gStereo.lastRecordOffset;

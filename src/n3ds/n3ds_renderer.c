@@ -6565,42 +6565,8 @@ void N3DSRenderer_frameGate(void) {
     N3DSGate_runDeferred();
 }
 
-// ===[ Early GPU start ]===
-// citro3d holds a frame's commands back until C3D_FrameEnd (it stops its GX queue when the frame begins), so the
-// GPU draws a frame only after the CPU has built all of it: frame time = CPU drawing + GPU drawing. Started part-way
-// (N3DSRenderer_submitEarly, after the game's views), the GPU draws the first part while the CPU builds the rest.
-//  - The GPU reads command lists and vertices from linear memory: the CPU's data cache is written back first (the
-//    whole linear heap, as C3D_FrameEnd does), and the command list split off with GX_CMDLIST_FLUSH.
-//  - Once started, the queue runs whatever is added to it. Anything that would add commands without that write-back
-//    (C3D_RenderTargetClear: N3DSRenderer_beforeGxCommand) submits the frame so far first, and before C3D_FrameEnd the
-//    queue is let finish and stopped, so that C3D_FrameEnd adds the rest, sets its buffer swaps and starts it itself.
-// citro3d's context (base.c: C3D_Context __C3D_Context) starts with its GX command queue (internal.h).
-extern gxCmdQueue_s __C3D_Context;
-static bool gEarlyStarted = false;
-extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
-
-void N3DSRenderer_submitEarly(void) {
-    if (!gFrameOpen) return;
-    C2D_Flush();
-    GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);
-    C3D_FrameSplit(GX_CMDLIST_FLUSH);
-    // (Once running, the queue takes up what is added to it by itself.)
-    if (!gEarlyStarted) gxCmdQueueRun(&__C3D_Context);
-    gEarlyStarted = true;
-}
-
-void N3DSRenderer_beforeGxCommand(void) {
-    if (gEarlyStarted) N3DSRenderer_submitEarly();
-}
-
 void N3DSRenderer_frameEnd(void) {
     N3DSRenderer_frameGate();
-    if (gEarlyStarted) {
-        C2D_Flush();
-        gxCmdQueueWait(&__C3D_Context, -1);
-        gxCmdQueueStop(&__C3D_Context);
-        gEarlyStarted = false;
-    }
     C3D_FrameEnd(0);
     gFrameOpen = false;
 }

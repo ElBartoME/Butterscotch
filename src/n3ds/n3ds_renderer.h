@@ -51,10 +51,6 @@ void N3DSRenderer_importReadAhead(Renderer* renderer);
 void N3DSRenderer_frameGate(void);
 void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (comparisons)
 void N3DSRenderer_frameEnd(void);
-// Starts the GPU on the frame so far (it otherwise starts at the frame's end), so it draws while the CPU goes on.
-void N3DSRenderer_submitEarly(void);
-// Before a citro3d call that adds a GX command of its own mid-frame (C3D_RenderTargetClear).
-void N3DSRenderer_beforeGxCommand(void);
 bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);

@@ -564,15 +564,6 @@ bool N3DS_getFrameskip(void) {
 }
 
 static bool gFpsCounter = false;
-static bool gEarlyGpu = true;
-
-bool N3DS_getEarlyGpu(void) {
-    return gEarlyGpu;
-}
-
-void N3DS_setEarlyGpu(bool on) {
-    gEarlyGpu = on;
-}
 
 bool N3DS_getFpsCounter(void) {
     return gFpsCounter;
@@ -1070,8 +1061,6 @@ int main(int argc, char** argv) {
             N3DS_ZONE(N3DS_ZONE_VIEWS);
             Runner_drawViews(runner, gameW, gameH, false);
         }
-        // The GPU starts on the views while the CPU builds the rest of the frame.
-        if (gEarlyGpu) N3DSRenderer_submitEarly();
         {
             N3DS_ZONE(N3DS_ZONE_POST);
             renderer->vtable->endFrameInit(renderer);
