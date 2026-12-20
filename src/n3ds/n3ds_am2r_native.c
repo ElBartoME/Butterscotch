@@ -51,7 +51,10 @@ static struct {
     int32_t objSolid, objControl, objCharacter;
     // The HUD surface's drawing, put off until the frame is open (see the "Deferred HUD" section).
     BuiltinFunc drawClearAlpha;
-    struct { int32_t funcIndex; void* original; void* hook; } guiHooks[3];
+    struct { int32_t funcIndex; void* original; void* hook; } guiHooks[4];
+    int32_t samusCode; // draw_character_to_surface: Samus drawn to her own surface in End Step, held back the same way
+    bool samusPending;
+    int32_t samusInstanceId;
     int32_t guiHookCount;
     int32_t guiState; // 0 none, 1 collecting oControl's surface_set_target .. surface_reset_target, 2 ready to draw
     int32_t guiSurface, guiControlId;
@@ -528,7 +531,30 @@ static RValue guiHook_surfaceResetTarget(VMContext* ctx, RValue* args, int32_t a
     return N.surfaceResetTarget(ctx, args, argCount);
 }
 
+static RValue guiHook_drawCharacterToSurface(VMContext* ctx, RValue* args, int32_t argCount) {
+    Instance* self = (Instance*) ctx->currentInstance;
+    if (self != NULL && guiCanDefer()) {
+        N.samusPending = true;
+        N.samusInstanceId = self->instanceId;
+        return RValue_makeUndefined();
+    }
+    return VM_callCodeIndex(ctx, N.samusCode, args, argCount);
+}
+
+static void flushSamus(void) {
+    if (!N.samusPending) return;
+    N.samusPending = false;
+    Instance* inst = N3DSGml_instanceById(N.samusInstanceId);
+    if (inst == NULL) return;
+    void* savedInstance = N.vm->currentInstance;
+    N.vm->currentInstance = inst;
+    RValue r = VM_callCodeIndex(N.vm, N.samusCode, NULL, 0);
+    RValue_free(&r);
+    N.vm->currentInstance = savedInstance;
+}
+
 void N3DSAm2rNative_flushGui(void) {
+    flushSamus();
     if (N.guiState == 0) return;
     int32_t state = N.guiState;
     N.guiState = 0;
@@ -668,7 +694,10 @@ static void install(bool on) {
     for (int32_t k = 0; k < N.guiHookCount; k++) {
         N.vm->funcCallCache[N.guiHooks[k].funcIndex].builtin = on ? N.guiHooks[k].hook : N.guiHooks[k].original;
     }
-    if (!on) N.guiState = 0;
+    if (!on) {
+        N.guiState = 0;
+        N.samusPending = false;
+    }
 }
 
 void N3DSAm2rNative_init(Runner* runner) {
@@ -806,12 +835,14 @@ void N3DSAm2rNative_init(Runner* runner) {
         }
     }
     if (N.drawClearAlpha != NULL && N.surfaceSetTarget != NULL && N.surfaceResetTarget != NULL) {
-        static const struct { const char* name; void* hook; } kGui[3] = {
+        N.samusCode = N3DSGml_scriptIndex("draw_character_to_surface");
+        static const struct { const char* name; void* hook; } kGui[4] = {
             { "surface_set_target", (void*) guiHook_surfaceSetTarget },
             { "draw_clear_alpha", (void*) guiHook_drawClearAlpha },
             { "surface_reset_target", (void*) guiHook_surfaceResetTarget },
+            { "draw_character_to_surface", (void*) guiHook_drawCharacterToSurface },
         };
-        for (int32_t g = 0; g < 3; g++) {
+        for (int32_t g = 0; g < 4; g++) {
             for (uint32_t f = 0; f < N.vm->funcCallCacheCount; f++) {
                 const char* fname = runner->dataWin->func.functions[f].name;
                 if (fname == NULL || strcmp(fname, kGui[g].name) != 0) continue;
@@ -822,7 +853,7 @@ void N3DSAm2rNative_init(Runner* runner) {
                 break;
             }
         }
-        if (N.guiHookCount != 3) N.guiHookCount = 0; // all three or none
+        if (N.guiHookCount != 4 || N.samusCode < 0) N.guiHookCount = 0; // all or none
     }
     N.initialised = true;
     logInfo("AM2R natives: %ld of %ld match this game\n", (long) N.available, (long) N_ENTRIES);
