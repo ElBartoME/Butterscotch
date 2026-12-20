@@ -998,8 +998,10 @@ static void N3DSAm2r_checkCoveredBackgrounds(void) {
     double bgno = 0.0, bgid = -1.0, tile = 0.0, alpha = 0.0, xscale = 0.0, yscale = 0.0;
     if (bg != NULL && bg->active && bg->visible && N3DSGml_getVar(bg, "bgno", &bgno) && bgno >= 1.0 &&
         N3DSGml_getVarElement(bg, "bgid", 0, &bgid) && bgid >= 0.0 && (int32_t) bgid != gAm2r.bgScreenGuide &&
-        N3DSGml_getVarElement(bg, "tile", 0, &tile) && tile == 1.0 && N3DSGml_getVarElement(bg, "alpha", 0, &alpha) &&
-        alpha >= 0.999 && N3DSGml_getVarElement(bg, "xscale", 0, &xscale) && xscale > 0.0 &&
+        N3DSGml_getVarElement(bg, "tile", 0, &tile) && tile == 1.0 &&
+        // (alpha[] isn't readable from here; AM2R only ever sets it to 1, in init_bg.)
+        (!N3DSGml_getVarElement(bg, "alpha", 0, &alpha) || alpha >= 0.999) &&
+        N3DSGml_getVarElement(bg, "xscale", 0, &xscale) && xscale > 0.0 &&
         N3DSGml_getVarElement(bg, "yscale", 0, &yscale) && yscale > 0.0 && runner->renderer != NULL) {
         int32_t tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid);
         covered = tpag >= 0 && N3DSRenderer_isTPAGOpaque(runner->renderer, tpag);
