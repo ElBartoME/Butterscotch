@@ -564,7 +564,7 @@ bool N3DS_getFrameskip(void) {
 }
 
 static bool gFpsCounter = false;
-static bool gEarlyGpu = true;
+static bool gEarlyGpu = false; // off by default: build 31 crashed a New 3DS with it on
 
 bool N3DS_getEarlyGpu(void) {
     return gEarlyGpu;
