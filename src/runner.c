@@ -3960,6 +3960,10 @@ static void dispatchCollisionEvents(Runner* runner) {
                 int32_t snapEnd = (int32_t) arrlen(runner->instanceSnapshots);
 
                 for (int32_t snapIdx = snapBase; snapEnd > snapIdx; snapIdx++) {
+                    // Self destroyed (or deactivated) by an earlier collision this step: no more of its collisions. AM2R's
+                    // water drops (oWaterDrop) respawn and destroy themselves on oSolid; one touching two solids made
+                    // two new drops, and rm_a0h04's drops multiplied until the game crawled.
+                    if (!self->active) break;
                     Instance* other = runner->instanceSnapshots[snapIdx];
                     if (!other->active) continue;
                     if (other == self) continue;
