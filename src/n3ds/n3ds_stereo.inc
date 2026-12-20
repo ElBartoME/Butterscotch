@@ -1071,6 +1071,20 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
             gStereo.quietBind = false;
         }
     }
+#ifdef N3DS_FRAME_PROFILER
+    if (!show && gStereo.wanted) {
+        static uint32_t loggedFlat = 0;
+        if (loggedFlat++ < 400u) {
+            logInfo("3D flat frame %lu: %s (recorded %d, failed %d, hostOnBottom %d, records %lu, split %s%s, flatSurfaces %lu, vram free %lu KB)\n",
+                (unsigned long) renderer->frameSequence,
+                !recorded ? "not recorded" : gStereo.failed ? "failed" : renderer->hostOnBottom ? "host on bottom" :
+                arrlenu(gStereo.records) == 0 ? "nothing recorded" : "findDependent said no",
+                (int) recorded, (int) gStereo.failed, (int) renderer->hostOnBottom, (unsigned long) arrlenu(gStereo.records),
+                gStereo.splitReason != NULL ? gStereo.splitReason : "-", gStereo.splitDetail, (unsigned long) gStereo.flatSurfaces,
+                (unsigned long) (vramSpaceFree() / 1024u));
+        }
+    }
+#endif
     if (!show) {
         N3DSStereo_buryZombies(renderer);
         // The left eye drew alone: the right-eye copies it drew into no longer match.
