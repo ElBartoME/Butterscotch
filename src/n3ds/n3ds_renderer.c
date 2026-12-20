@@ -6986,8 +6986,16 @@ C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* base) {
     return renderer != NULL && N3DSStereo_lastFrameShown() ? renderer->topTargetRight : NULL;
 }
 
+static int32_t N3DSRenderer_tileBatchKey(Renderer* base, RoomTile* tile) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    N3DSTileAtlasEntry* entry = N3DSRenderer_findTileEntry(renderer, tile);
+    if (entry == NULL || entry->fragmentCount != 0 || entry->width == 0 || entry->height == 0) return -1;
+    return (int32_t) entry->atlasId;
+}
+
 static RendererVtable N3DSRenderer_vtable = {
     .getVisibleRoomRect = N3DSRenderer_visibleRoomRect,
+    .tileBatchKey = N3DSRenderer_tileBatchKey,
     .init = N3DSRenderer_init,
     .destroy = N3DSRenderer_destroy,
     .beginFrame = N3DSRenderer_beginFrame,
