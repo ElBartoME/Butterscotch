@@ -119,6 +119,31 @@ static void N3DS_logFill(uint32_t frames, DataWin* dataWin) {
     }
 }
 
+// The instances there are now, by object (most first; active ones in brackets).
+static void N3DS_logInstanceCounts(Runner* runner) {
+    if (runner == NULL || runner->dataWin == NULL) return;
+    uint32_t objects = runner->dataWin->objt.count;
+    uint32_t* counts = (uint32_t*) calloc(objects * 2u + 1u, sizeof(uint32_t));
+    if (counts == NULL) return;
+    int32_t total = (int32_t) arrlen(runner->instances);
+    for (int32_t i = 0; i < total; i++) {
+        Instance* inst = runner->instances[i];
+        if (inst->objectIndex < 0 || (uint32_t) inst->objectIndex >= objects) continue;
+        counts[inst->objectIndex]++;
+        if (inst->active) counts[objects + (uint32_t) inst->objectIndex]++;
+    }
+    logInfo("Instances: %ld in all; most:\n", (long) total);
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0, bestCount = 0;
+        for (uint32_t o = 0; o < objects; o++) if (counts[o] > bestCount) { bestCount = counts[o]; best = o; }
+        if (bestCount == 0) break;
+        logInfo("Instances:   %5lu (%lu active) %s\n", (unsigned long) bestCount, (unsigned long) counts[objects + best],
+            runner->dataWin->objt.objects[best].name);
+        counts[best] = 0;
+    }
+    free(counts);
+}
+
 static void N3DS_logRoomProfile(const char* roomName, uint32_t frames, double gpuMs, VMContext* vm, DataWin* dataWin) {
     if (frames == 0) return;
     N3DS_logFill(frames, dataWin);
@@ -1211,6 +1236,9 @@ int main(int argc, char** argv) {
                 (double) statsFrames / seconds, statsStepMs / statsFrames, statsDrawMs / statsFrames, statsWaitMs / statsFrames, (unsigned) statsFrames, statsMaxFrameMs,
                 runner->currentRoom != NULL ? runner->currentRoom->name : "-",
                 (unsigned long) (mi.uordblks / 1024u), (unsigned long) (linearSpaceFree() / 1024u), (unsigned long) effects);
+#ifdef N3DS_FRAME_PROFILER
+            N3DS_logInstanceCounts(runner);
+#endif
             statsStartMs = nowMs;
             statsFrames = 0;
             statsStepMs = 0.0;
