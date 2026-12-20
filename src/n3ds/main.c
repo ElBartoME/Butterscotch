@@ -1053,6 +1053,9 @@ int main(int argc, char** argv) {
 #endif
             N3DSProf_end(N3DS_PROF_PREWARM, prewarmStart);
             N3DS_logMemory("room start");
+#ifdef N3DS_FRAME_PROFILER
+            N3DSRenderer_logVramState(renderer, "room start");
+#endif
         }
 
         if (!runner->appSurfaceEnabled) {

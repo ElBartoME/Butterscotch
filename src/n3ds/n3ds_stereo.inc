@@ -873,6 +873,41 @@ void N3DSRenderer_stereoStatus(char* out, size_t size) {
         (unsigned long) (vramSpaceFree() / 1024u));
 }
 
+
+#ifdef N3DS_FRAME_PROFILER
+// Where the VRAM is: every live surface with its right-eye copy, the split layers, the reuse pool, what waits to be
+// freed. Logged at room starts, when 3D switches on or off, and now and then (profiler builds).
+void N3DSRenderer_logVramState(Renderer* base, const char* tag) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    uint32_t surfBytes = 0, rightBytes = 0, poolBytes = 0, splitBytes = 0, deferredBytes = 0;
+    uint32_t liveCount = 0, rightCount = 0;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+        N3DSSurface* sf = &renderer->surfaces[i];
+        if (sf->exists && sf->texture.data != NULL) { surfBytes += sf->texture.size; liveCount++; }
+        if (sf->rightTexture.data != NULL) { rightBytes += sf->rightTexture.size; rightCount++; }
+    }
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfacePool); i++) poolBytes += renderer->surfacePool[i].texture.size;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->deferredSurfaceFrees); i++) deferredBytes += renderer->deferredSurfaceFrees[i].texture.size;
+    for (int i = 0; i < N3DS_STEREO_MAX_SPLITS; i++) splitBytes += gStereo.splits[i].texture.size;
+    logInfo("VramState[%s]: free %lu KB | surfaces %lu (%lu KB) | right copies %lu (%lu KB) | fg layers %lu KB | pool %d (%lu KB) | "
+        "deferred %d (%lu KB) | tile chunks %lu KB | atlas %lu KB direct %lu KB | wanted %d idle %lu flat %lu\n",
+        tag, (unsigned long) (vramSpaceFree() / 1024u), (unsigned long) liveCount, (unsigned long) (surfBytes / 1024u),
+        (unsigned long) rightCount, (unsigned long) (rightBytes / 1024u), (unsigned long) (splitBytes / 1024u),
+        (int) arrlen(renderer->surfacePool), (unsigned long) (poolBytes / 1024u),
+        (int) arrlen(renderer->deferredSurfaceFrees), (unsigned long) (deferredBytes / 1024u),
+        (unsigned long) (renderer->tileLayerChunkVRAMBytes / 1024u),
+        (unsigned long) (renderer->residentAtlasVRAMBytes / 1024u), (unsigned long) (renderer->residentDirectAssetVRAMBytes / 1024u),
+        (int) gStereo.wanted, (unsigned long) gStereo.idleFrames, (unsigned long) gStereo.flatSurfaces);
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+        N3DSSurface* sf = &renderer->surfaces[i];
+        if (!sf->exists || sf->texture.data == NULL) continue;
+        logInfo("VramState[%s]:   surface %d %dx%d tex %ux%u fmt %d %lu KB%s%s\n", tag, (int) i, (int) sf->width, (int) sf->height,
+            (unsigned) sf->texture.width, (unsigned) sf->texture.height, (int) sf->texture.fmt, (unsigned long) (sf->texture.size / 1024u),
+            sf->rightTexture.data != NULL ? " +right" : "", sf->stereoIndependent ? " flat" : "");
+    }
+}
+#endif
+
 void N3DSRenderer_stereoSetSplit(bool on) {
     gStereo.splitEnabled = on;
 }
@@ -898,6 +933,16 @@ void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     float slider = N3DSInput_sliderState();
     gStereo.shift = gStereo.maxShift * slider;
     gStereo.wanted = gStereo.enabled && gameOnTop && gStereo.shift >= 0.5f && renderer != NULL && !renderer->hostOnBottom;
+#ifdef N3DS_FRAME_PROFILER
+    {
+        static bool lastWanted = false;
+        static uint32_t counter = 0;
+        if (renderer != NULL && (gStereo.wanted != lastWanted || (++counter % 900u) == 0u)) {
+            N3DSRenderer_logVramState(base, gStereo.wanted != lastWanted ? (gStereo.wanted ? "3D on" : "3D off") : "periodic");
+        }
+        lastWanted = gStereo.wanted;
+    }
+#endif
 }
 
 static bool N3DSStereo_isDependent(int32_t surfaceID) {

@@ -71,6 +71,9 @@ void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
 // these when begin says so. frozen: the frozen frame is shown.
 bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);
 void N3DSRenderer_endRightEyeOverlay(Renderer* renderer, bool frozen);
+#ifdef N3DS_FRAME_PROFILER
+void N3DSRenderer_logVramState(Renderer* renderer, const char* tag);
+#endif
 void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug monitor
 // Views drawn into a surface nothing reads are not drawn (their Draw events still run); on by default.
 void N3DSRenderer_setSkipHiddenViews(bool on);
