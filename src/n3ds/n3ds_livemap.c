@@ -50,6 +50,7 @@ typedef struct {
     char time[16];
     int32_t timeSeconds;
     bool pendingCapture;
+    uint64_t frameKey;   // what the frame's texts (time, counters, language) showed when the picture was last built
     bool haveSnapshot;
 } N3DSLiveMap;
 
@@ -343,6 +344,17 @@ void N3DSLiveMap_draw(void) {
         gLive.signature = signature;
         gLive.lastCheck = gLive.frame;
     }
+    // The frame (title, time, counters) is part of the kept picture: when one of its texts changes (the time, once a
+    // second) the picture is built again.
+    double gameTime = 0.0, left = 0.0, area = 0.0, language = 0.0;
+    N3DSGml_getGlobal("gametime", -1, &gameTime);
+    N3DSGml_getGlobal("monstersleft", -1, &left);
+    N3DSGml_getGlobal("monstersarea", -1, &area);
+    N3DSGml_getGlobal("currentlanguage", -1, &language);
+    uint64_t frameKey = ((uint64_t) (uint32_t) (int32_t) (gameTime / 60.0) << 32) ^ ((uint64_t) (uint8_t) (int32_t) left << 16) ^
+        ((uint64_t) (uint8_t) (int32_t) area << 8) ^ (uint64_t) (uint8_t) (int32_t) language;
+    if (frameKey != gLive.frameKey) redraw = true;
+    gLive.frameKey = frameKey;
     gLive.lastDrawCall = gLive.frame;
     gLive.lastPx = px;
     gLive.lastPy = py;
@@ -354,7 +366,7 @@ void N3DSLiveMap_draw(void) {
         // Kept as the picture from the next frame on, without the highlight (drawn live on top of it).
         gLive.pendingCapture = true;
     }
-    N3DSLiveMap_drawFrame();
-    if (!redraw) N3DSLiveMap_drawHighlight();
+    if (redraw) N3DSLiveMap_drawFrame();
+    else N3DSLiveMap_drawHighlight();
     N3DSRenderer_endBottomScreenGUI(gLive.renderer);
 }
