@@ -894,6 +894,9 @@ int main(int argc, char** argv) {
                 if (strcmp(kind, "alarm") == 0) shput(vm->alarmsToBeTraced, strdup(name), true);
                 else if (strcmp(kind, "life") == 0) shput(vm->instanceLifecyclesToBeTraced, strdup(name), true);
                 else if (strcmp(kind, "call") == 0) shput(vm->functionCallsToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "event") == 0) shput(vm->eventsToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "write") == 0) shput(vm->varWritesToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "read") == 0) shput(vm->varReadsToBeTraced, strdup(name), true);
                 logInfo("Trace: %s %s\n", kind, name);
             }
             fclose(tf);
