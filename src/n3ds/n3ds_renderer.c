@@ -5627,6 +5627,9 @@ static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int3
     if ((u32) usedH > texH) usedH = (int32_t) texH;
     C2D_Flush();
     C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, texH - (u32) usedH, (u32) usedW, texH);
+#ifdef N3DS_FRAME_PROFILER
+    N3DSFill_onScissor((float) usedW, (float) usedH);
+#endif
 }
 
 bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {

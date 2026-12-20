@@ -117,6 +117,12 @@ void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float
     N3DSFill_add(minX, minY, maxX, maxY, area);
 }
 
+// Drawing into the target is scissored to its top-left usedW x usedH.
+void N3DSFill_onScissor(float usedW, float usedH) {
+    if (usedW < gTargetW) gTargetW = usedW;
+    if (usedH < gTargetH) gTargetH = usedH;
+}
+
 uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, double* offscreenPx, uint32_t* draws) {
     *screenPx = gScreenPx;
     *offscreenPx = gOffscreenPx;

@@ -112,6 +112,7 @@ uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, doubl
 void N3DSFill_dumpFrame(bool on);
 #include <citro2d.h>
 void N3DSFill_onSceneSize(u32 width, u32 height, bool tilt);
+void N3DSFill_onScissor(float usedW, float usedH);
 void N3DSFill_onImage(C2D_Image img, const C2D_DrawParams* params);
 void N3DSFill_onRect(float x, float y, float w, float h);
 void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float y2);
