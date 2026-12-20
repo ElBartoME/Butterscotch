@@ -995,25 +995,40 @@ static void N3DSAm2r_checkCoveredBackgrounds(void) {
     Runner* runner = gAm2r.runner;
     bool covered = false;
     Instance* bg = gAm2r.objBackground >= 0 ? N3DSGml_firstInstance(gAm2r.objBackground) : NULL;
-    double bgno = 0.0, bgid = -1.0, tile = 0.0, alpha = 0.0, xscale = 0.0, yscale = 0.0;
-    if (bg != NULL && bg->active && bg->visible && N3DSGml_getVar(bg, "bgno", &bgno) && bgno >= 1.0 &&
-        N3DSGml_getVarElement(bg, "bgid", 0, &bgid) && bgid >= 0.0 && (int32_t) bgid != gAm2r.bgScreenGuide &&
-        N3DSGml_getVarElement(bg, "tile", 0, &tile) && tile == 1.0 &&
-        // (alpha[] isn't readable from here; AM2R only ever sets it to 1, in init_bg.)
-        (!N3DSGml_getVarElement(bg, "alpha", 0, &alpha) || alpha >= 0.999) &&
-        N3DSGml_getVarElement(bg, "xscale", 0, &xscale) && xscale > 0.0 &&
-        N3DSGml_getVarElement(bg, "yscale", 0, &yscale) && yscale > 0.0 && runner->renderer != NULL) {
-        int32_t tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid);
-        covered = tpag >= 0 && N3DSRenderer_isTPAGOpaque(runner->renderer, tpag);
+    double bgno = 0.0, bgid = -1.0, tile = 0.0, alpha = -1.0, xscale = 0.0, yscale = 0.0;
+    int32_t tpag = -1;
+    const char* why = "no oBackground";
+    if (bg == NULL) {
+    } else if (!bg->active || !bg->visible) {
+        why = "oBackground hidden";
+    } else if (!N3DSGml_getVar(bg, "bgno", &bgno) || bgno < 1.0) {
+        why = "no layers";
+    } else if (!N3DSGml_getVarElement(bg, "bgid", 0, &bgid) || bgid < 0.0 || (int32_t) bgid == gAm2r.bgScreenGuide) {
+        why = "first layer not drawn";
+    } else if (!N3DSGml_getVarElement(bg, "tile", 0, &tile) || tile != 1.0) {
+        why = "first layer not tiled";
+    } else if (N3DSGml_getVarElement(bg, "alpha", 0, &alpha) && alpha < 0.999) {
+        // (AM2R only ever sets alpha[] to 1, in init_bg; unreadable counts as 1.)
+        why = "first layer see-through";
+    } else if (!N3DSGml_getVarElement(bg, "xscale", 0, &xscale) || xscale <= 0.0 ||
+               !N3DSGml_getVarElement(bg, "yscale", 0, &yscale) || yscale <= 0.0) {
+        why = "first layer flipped";
+    } else if (runner->renderer == NULL || (tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid)) < 0) {
+        why = "no image";
+    } else if (!N3DSRenderer_isTPAGOpaque(runner->renderer, tpag)) {
+        why = "image not (known to be) opaque";
+    } else {
+        why = "first layer covers the view";
+        covered = true;
     }
     // Once per room (and when it changes), for the log.
     static int32_t loggedRoom = -1;
-    static int loggedCovered = -1;
-    if (runner->currentRoomIndex != loggedRoom || (int) covered != loggedCovered) {
+    static const char* loggedWhy = NULL;
+    if (runner->currentRoomIndex != loggedRoom || why != loggedWhy) {
         loggedRoom = runner->currentRoomIndex;
-        loggedCovered = (int) covered;
-        logInfo("Backgrounds: room backgrounds %s (oBackground %s, bgno %.0f, first layer bg %.0f tile %.0f alpha %.2f)\n",
-            covered ? "covered, not drawn" : "drawn", bg != NULL ? "there" : "none", bgno, bgid, tile, alpha);
+        loggedWhy = why;
+        logInfo("Backgrounds: room backgrounds %s: %s (bg %.0f, tpag %ld, alpha %.2f, scale %.2f %.2f)\n",
+            covered ? "left out" : "drawn", why, bgid, (long) tpag, alpha, xscale, yscale);
     }
     runner->backBackgroundsCovered = covered;
 }

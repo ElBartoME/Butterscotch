@@ -3167,7 +3167,11 @@ bool N3DSRenderer_isTPAGOpaque(Renderer* base, int32_t tpagIndex) {
             covered += (uint32_t) fragment->width * fragment->height;
         }
         // Trimmed (see-through parts not stored) when the pieces don't add up to the whole.
-        if (covered != (uint32_t) item->width * item->height) opaque = false;
+        if (covered != (uint32_t) item->width * item->height) {
+            logInfo("N3DS: image %ld: %lu of %ux%u pixels stored, in %u pieces\n", (long) tpagIndex, (unsigned long) covered,
+                (unsigned) item->width, (unsigned) item->height, (unsigned) item->fragmentCount);
+            opaque = false;
+        }
     } else {
         N3DSAtlasItem* item = &renderer->atlasItems[tpagIndex];
         if ((uint32_t) item->atlasId >= renderer->atlasPageCount) return false;
@@ -3176,6 +3180,7 @@ bool N3DSRenderer_isTPAGOpaque(Renderer* base, int32_t tpagIndex) {
         opaque = N3DSRenderer_pageRectOpaque(page, item->x, item->y, item->width, item->height);
     }
     known[tpagIndex] = opaque ? 1 : -1;
+    logInfo("N3DS: image %ld is %s\n", (long) tpagIndex, opaque ? "opaque" : "not opaque");
     return opaque;
 }
 
