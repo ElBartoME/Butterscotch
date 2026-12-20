@@ -537,7 +537,7 @@ static void N3DSAm2r_refreshPage(void) {
                 : "Busy game scripts run as built-in code: faster, same behaviour")
             : selected == DISPLAY_ROW_FPS ? "A small frame rate counter in the bottom-left corner"
             : selected == DISPLAY_ROW_LIGHTING ? "The dark rooms' light effect. OFF draws them fully lit, which is also faster"
-            : selected == DISPLAY_ROW_EARLY ? "Experimental: the GPU starts before the frame is done (faster, may crash). Always OFF at start"
+            : selected == DISPLAY_ROW_EARLY ? "The GPU starts drawing before the CPU has finished the frame (faster). ON at every start"
             : "Back to the options";
         N3DSGml_setGlobalString("tiptext", tip);
         return;

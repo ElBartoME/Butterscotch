@@ -590,7 +590,7 @@ bool N3DS_getFrameskip(void) {
 }
 
 static bool gFpsCounter = false;
-static bool gEarlyGpu = false; // never saved: a crash with it on must not come back at the next start
+static bool gEarlyGpu = true; // on at every start (not saved: OFF on the Display page lasts until the game is closed)
 
 bool N3DS_getEarlyGpu(void) {
     return gEarlyGpu;
