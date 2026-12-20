@@ -57,6 +57,7 @@ bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);
 C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* renderer);
+C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getBottomTarget(Renderer* renderer);
 // Deletes surfaces freed during earlier frames. Call outside C3D_FrameBegin/End; all = everything (shutdown).
 void N3DSRenderer_collectGarbage(Renderer* renderer, bool all);

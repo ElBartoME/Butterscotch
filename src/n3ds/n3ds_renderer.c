@@ -6908,6 +6908,12 @@ C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* base) {
     return base != NULL ? ((N3DSRenderer*) base)->topTarget : NULL;
 }
 
+// The right eye's top screen, when the last frame was shown in 3D (else NULL).
+C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    return renderer != NULL && N3DSStereo_lastFrameShown() ? renderer->topTargetRight : NULL;
+}
+
 static RendererVtable N3DSRenderer_vtable = {
     .getVisibleRoomRect = N3DSRenderer_visibleRoomRect,
     .init = N3DSRenderer_init,

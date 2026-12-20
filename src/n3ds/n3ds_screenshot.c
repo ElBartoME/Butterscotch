@@ -67,6 +67,12 @@ void N3DSScreenshot_captureIfRequested(Renderer* renderer) {
     N3DSScreenshot_save(N3DSRenderer_getTopTarget(renderer), path);
     // tools/n3ds/compare_rooms.py pairs each screenshot with the room it was taken in from this line.
     logInfo("Screenshot saved: %s\n", path);
+    // In 3D, the right eye too (frame_<n>_right.png).
+    C3D_RenderTarget* right = N3DSRenderer_getTopTargetRight(renderer);
+    if (right != NULL) {
+        snprintf(path, sizeof(path), N3DS_SD_DIR "shots/frame_%05d_right.png", (int) frame);
+        N3DSScreenshot_save(right, path);
+    }
     snprintf(path, sizeof(path), N3DS_SD_DIR "shots/frame_%05d_bottom.png", (int) frame);
     N3DSScreenshot_save(N3DSRenderer_getBottomTarget(renderer), path);
 }
