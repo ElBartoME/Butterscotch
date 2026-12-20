@@ -157,6 +157,14 @@ typedef struct {
     uint32_t value;
 } N3DSTileEntryMap;
 
+static inline uint32_t N3DSRenderer_tileFastHash(int16_t bg, uint16_t sx, uint16_t sy, uint16_t sw, uint16_t sh) {
+    uint32_t h = (uint32_t) (uint16_t) bg * 0x9E3779B1u;
+    h = (h ^ sx) * 0x85EBCA6Bu;
+    h = (h ^ sy) * 0xC2B2AE35u;
+    h = (h ^ ((uint32_t) sw << 16 | sh)) * 0x27D4EB2Fu;
+    return h ^ (h >> 15);
+}
+
 typedef struct {
     C2D_SpriteSheet sheet;
     C2D_Image image;
@@ -409,6 +417,10 @@ typedef struct {
     N3DSAtlasFragment* atlasFragments;
     N3DSTileAtlasEntry* tileEntries;
     N3DSTileEntryMap* tileEntryMap;
+    // Open-addressing copy of tileEntryMap for the per-tile lookup in drawTile (stb_ds hashing is slow on the ARM11).
+    // Slot holds entry index + 1 (0 = empty); size is a power of two.
+    uint32_t* tileFastTable;
+    uint32_t tileFastMask;
     N3DSTileLayerChunkCache* tileLayerChunkCaches;
     N3DSDirectSpriteAsset* directSpriteAssets;
     N3DSDirectTextureAsset* directBackgroundAssets;
@@ -3054,6 +3066,23 @@ static bool N3DSRenderer_loadAtlas(N3DSRenderer* renderer) {
             };
             hmput(renderer->tileEntryMap, key, (uint32_t) i);
         }
+        uint32_t fastSize = 64u;
+        while (fastSize < renderer->tileEntryCount * 2u) fastSize <<= 1;
+        renderer->tileFastTable = (uint32_t*) calloc(fastSize, sizeof(uint32_t));
+        if (renderer->tileFastTable != NULL) {
+            renderer->tileFastMask = fastSize - 1u;
+            repeat(renderer->tileEntryCount, i) {
+                const N3DSTileAtlasEntry* e = &renderer->tileEntries[i];
+                uint32_t h = N3DSRenderer_tileFastHash(e->bgDef, e->srcX, e->srcY, e->srcW, e->srcH) & renderer->tileFastMask;
+                // Duplicate keys keep the last entry, as hmput did.
+                while (renderer->tileFastTable[h] != 0u) {
+                    const N3DSTileAtlasEntry* o = &renderer->tileEntries[renderer->tileFastTable[h] - 1u];
+                    if (o->bgDef == e->bgDef && o->srcX == e->srcX && o->srcY == e->srcY && o->srcW == e->srcW && o->srcH == e->srcH) break;
+                    h = (h + 1u) & renderer->tileFastMask;
+                }
+                renderer->tileFastTable[h] = (uint32_t) i + 1u;
+            }
+        }
     }
     fprintf(stderr, "N3DS: atlas metadata ready for %u pages; using lazy page loading (%u resident max)\n",
         (unsigned int) renderer->atlasPageCount,
@@ -3204,6 +3233,22 @@ static bool N3DSRenderer_getPageIndexForTPAG(N3DSRenderer* renderer, int32_t tpa
 }
 
 static N3DSTileAtlasEntry* N3DSRenderer_findTileEntryByKey(N3DSRenderer* renderer, int32_t backgroundIndex, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, uint32_t* outEntryIndex) {
+    if (renderer != NULL && renderer->tileFastTable != NULL && renderer->tileEntries != NULL) {
+        if (backgroundIndex < 0 || srcW <= 0 || srcH <= 0) return NULL;
+        int16_t bg = (int16_t) backgroundIndex;
+        uint16_t sx = (uint16_t) srcX, sy = (uint16_t) srcY, sw = (uint16_t) srcW, sh = (uint16_t) srcH;
+        uint32_t h = N3DSRenderer_tileFastHash(bg, sx, sy, sw, sh) & renderer->tileFastMask;
+        for (;;) {
+            uint32_t slot = renderer->tileFastTable[h];
+            if (slot == 0u) return NULL;
+            N3DSTileAtlasEntry* e = &renderer->tileEntries[slot - 1u];
+            if (e->bgDef == bg && e->srcX == sx && e->srcY == sy && e->srcW == sw && e->srcH == sh) {
+                if (outEntryIndex != NULL) *outEntryIndex = slot - 1u;
+                return e;
+            }
+            h = (h + 1u) & renderer->tileFastMask;
+        }
+    }
     if (renderer == NULL || renderer->tileEntryMap == NULL || renderer->tileEntries == NULL) return NULL;
     if (backgroundIndex < 0 || srcW <= 0 || srcH <= 0) return NULL;
 
@@ -3822,6 +3867,8 @@ static void N3DSRenderer_destroy(Renderer* base) {
     free(renderer->atlasFragments);
     free(renderer->tileEntries);
     hmfree(renderer->tileEntryMap);
+    free(renderer->tileFastTable);
+    renderer->tileFastTable = NULL;
     if (renderer->tileLayerChunkCaches != NULL) {
         size_t chunkCacheCount = arrlenu(renderer->tileLayerChunkCaches);
         repeat(chunkCacheCount, i) {
