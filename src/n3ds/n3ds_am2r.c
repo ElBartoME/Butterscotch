@@ -714,6 +714,25 @@ static void N3DSAm2r_placeSamus(void) {
     logInfo("AM2R: Samus placed at %.0f, %.0f in %s (%s)\n", x, y, gAm2r.runner->currentRoom->name, where);
 }
 
+// The water and lava ripple (oWaterFXV2) makes a 426 x 240 surface (mysurf) in its Create event and frees it in
+// its Destroy event, which GameMaker doesn't run when a room ends: every entry into a water or lava room left one
+// behind (256 to 512 KB of the 3DS's 6 MB of video memory), a dozen visits took the VRAM the right-eye copies of
+// the 3D mode need and starved the pause map. The surface of an effect that is gone is freed; the game makes its
+// own again when it needs it (its step checks surface_exists).
+static void N3DSAm2r_freeStaleWaterSurface(void) {
+    static int32_t lastSurface = -1;
+    if (gAm2r.objWaterFX < 0) return;
+    Instance* filter = N3DSGml_anyInstance(gAm2r.objWaterFX);
+    double surf = -1.0;
+    int32_t current = -1;
+    if (filter != NULL && N3DSGml_getVar(filter, "mysurf", &surf) && surf >= 0.0) current = (int32_t) surf;
+    if (lastSurface >= 0 && current != lastSurface) {
+        Renderer* renderer = gAm2r.runner->renderer;
+        if (renderer != NULL && renderer->vtable->surfaceExists(renderer, lastSurface)) renderer->vtable->surfaceFree(renderer, lastSurface);
+    }
+    lastSurface = current;
+}
+
 // Lighting off: the light engine isn't drawn (its map isn't built either, see the native); on again: it is.
 // A room's light map is a surface its oLightEngine makes on entering the room and frees in its Destroy event, which
 // GameMaker doesn't run when a room ends: every room entry left one 512 x 256 surface behind, and a few visits ate
@@ -785,6 +804,7 @@ bool N3DSAm2r_beforeRoomChange(void) {
 static void N3DSAm2r_applyLighting(void) {
     N3DSAm2r_pauseLayout();
     N3DSAm2r_freeStaleLightMap();
+    N3DSAm2r_freeStaleWaterSurface();
     static int32_t engine = -2;
     static int lastApplied = -1;
     if (engine == -2) engine = N3DSGml_objectIndex("oLightEngine");
