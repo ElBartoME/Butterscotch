@@ -1010,9 +1010,10 @@ static void N3DSAm2r_checkCoveredBackgrounds(void) {
     } else if (N3DSGml_getVarElement(bg, "alpha", 0, &alpha) && alpha < 0.999) {
         // (AM2R only ever sets alpha[] to 1, in init_bg; unreadable counts as 1.)
         why = "first layer see-through";
-    } else if (!N3DSGml_getVarElement(bg, "xscale", 0, &xscale) || xscale <= 0.0 ||
-               !N3DSGml_getVarElement(bg, "yscale", 0, &yscale) || yscale <= 0.0) {
-        why = "first layer flipped";
+    } else if ((N3DSGml_getVarElement(bg, "xscale", 0, &xscale) && xscale == 0.0) ||
+               (N3DSGml_getVarElement(bg, "yscale", 0, &yscale) && yscale == 0.0)) {
+        // (Tiled, a flipped layer covers the view too. xscale[] / yscale[] aren't readable from here either.)
+        why = "first layer scaled to nothing";
     } else if (runner->renderer == NULL || (tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid)) < 0) {
         why = "no image";
     } else if (!N3DSRenderer_isTPAGOpaque(runner->renderer, tpag)) {
