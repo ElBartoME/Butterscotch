@@ -204,6 +204,36 @@ static void N3DSLiveMap_twoDigits(char* out, size_t size, const char* global) {
     snprintf(out, size, "%02d", (int) value);
 }
 
+// The frame's texts that change (time, Metroid counters), drawn live every frame on top of the kept picture, which
+// has the bars and the title only: the picture is not rebuilt (and re-captured, a stall) every time the clock ticks.
+static void N3DSLiveMap_drawFrameTexts(void) {
+    Renderer* r = gLive.renderer;
+    int32_t font = r->drawFont, halign = r->drawHalign;
+    uint32_t color = r->drawColor;
+    float alpha = r->drawAlpha;
+    double gameTime = 0.0;
+    if (N3DSGml_getGlobal("gametime", -1, &gameTime)) {
+        // steps_to_time2(gametime): gametime counts steps (60 a second), shown as HH:MM:SS. Done here, not by calling
+        // the script: it keeps its working values in self's variables, and there is no self out here (each access
+        // logged a warning, ~25 a call).
+        int32_t seconds = (int32_t) (gameTime / 60.0);
+        if (seconds != gLive.timeSeconds) {
+            snprintf(gLive.time, sizeof(gLive.time), "%02d:%02d:%02d", (int) (seconds / 3600), (int) (seconds / 60 % 60), (int) (seconds % 60));
+            gLive.timeSeconds = seconds;
+        }
+        N3DSLiveMap_text(gLive.time, 17.0f, 197.0f, 0);
+    }
+    char left[8], area[8];
+    N3DSLiveMap_twoDigits(left, sizeof(left), "monstersleft");
+    N3DSLiveMap_twoDigits(area, sizeof(area), "monstersarea");
+    N3DSLiveMap_text(left, 259.0f, 197.0f, 0);
+    N3DSLiveMap_text(area, 303.0f, 197.0f, 0);
+    r->drawFont = font;
+    r->drawHalign = halign;
+    r->drawColor = color;
+    r->drawAlpha = alpha;
+}
+
 static void N3DSLiveMap_drawFrame(void) {
     Renderer* r = gLive.renderer;
     // The game's draw state is left as it was.
@@ -225,23 +255,6 @@ static void N3DSLiveMap_drawFrame(void) {
         gLive.titleFetched = true;
     }
     N3DSLiveMap_text(gLive.title != NULL ? gLive.title : "MAP", 160.0f, 29.0f, 1);
-    double gameTime = 0.0;
-    if (N3DSGml_getGlobal("gametime", -1, &gameTime)) {
-        // steps_to_time2(gametime): gametime counts steps (60 a second), shown as HH:MM:SS. Done here, not by calling
-        // the script: it keeps its working values in self's variables, and there is no self out here (each access
-        // logged a warning, ~25 a call).
-        int32_t seconds = (int32_t) (gameTime / 60.0);
-        if (seconds != gLive.timeSeconds) {
-            snprintf(gLive.time, sizeof(gLive.time), "%02d:%02d:%02d", (int) (seconds / 3600), (int) (seconds / 60 % 60), (int) (seconds % 60));
-            gLive.timeSeconds = seconds;
-        }
-        N3DSLiveMap_text(gLive.time, 17.0f, 197.0f, 0);
-    }
-    char left[8], area[8];
-    N3DSLiveMap_twoDigits(left, sizeof(left), "monstersleft");
-    N3DSLiveMap_twoDigits(area, sizeof(area), "monstersarea");
-    N3DSLiveMap_text(left, 259.0f, 197.0f, 0);
-    N3DSLiveMap_text(area, 303.0f, 197.0f, 0);
     r->drawFont = font;
     r->drawHalign = halign;
     r->drawColor = color;
@@ -346,13 +359,9 @@ void N3DSLiveMap_draw(void) {
     }
     // The frame (title, time, counters) is part of the kept picture: when one of its texts changes (the time, once a
     // second) the picture is built again.
-    double gameTime = 0.0, left = 0.0, area = 0.0, language = 0.0;
-    N3DSGml_getGlobal("gametime", -1, &gameTime);
-    N3DSGml_getGlobal("monstersleft", -1, &left);
-    N3DSGml_getGlobal("monstersarea", -1, &area);
+    double language = 0.0;
     N3DSGml_getGlobal("currentlanguage", -1, &language);
-    uint64_t frameKey = ((uint64_t) (uint32_t) (int32_t) (gameTime / 60.0) << 32) ^ ((uint64_t) (uint8_t) (int32_t) left << 16) ^
-        ((uint64_t) (uint8_t) (int32_t) area << 8) ^ (uint64_t) (uint8_t) (int32_t) language;
+    uint64_t frameKey = (uint64_t) (uint8_t) (int32_t) language;
     if (frameKey != gLive.frameKey) redraw = true;
     gLive.frameKey = frameKey;
     gLive.lastDrawCall = gLive.frame;
@@ -367,6 +376,9 @@ void N3DSLiveMap_draw(void) {
         gLive.pendingCapture = true;
     }
     if (redraw) N3DSLiveMap_drawFrame();
-    else N3DSLiveMap_drawHighlight();
+    else {
+        N3DSLiveMap_drawHighlight();
+        N3DSLiveMap_drawFrameTexts();
+    }
     N3DSRenderer_endBottomScreenGUI(gLive.renderer);
 }

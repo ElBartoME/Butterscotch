@@ -59,6 +59,9 @@ typedef enum {
     N3DS_ZONE_GPU_FLUSH,     // citro2d batch submissions
     N3DS_ZONE_PAGE_LOAD,     // atlas page / sprite sheet loads and uploads
     N3DS_ZONE_FRAME_WAIT,    // C3D_FrameBegin: the previous frame's GPU work and the vblank
+    N3DS_ZONE_INPUT,         // input scan, pause screen, live map and stereo preparation before the step
+    N3DS_ZONE_AUDIO,         // audio system update
+    N3DS_ZONE_SUBMIT,        // frame gate, early GPU submit, frame end, read-ahead
     N3DS_ZONE_COUNT
 } N3DSZone;
 

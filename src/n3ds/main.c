@@ -82,7 +82,8 @@ static const char* const gN3DSZoneNames[N3DS_ZONE_COUNT] = {
     "step (GML, collisions)", "frame start", "views (GML draw, layers)", "post (game -> screen)", "draw GUI (GML)",
     "overlays (map, monitor)", "room change", "after frame (gc, files)", "sprites", "sprite parts", "sprite pos",
     "tiles", "tiled", "text", "shapes", "surface draws", "surface targets", "view setup", "blend/alpha state",
-    "GPU flushes", "texture loads", "frame wait (GPU, vblank)",
+    "GPU flushes", "texture loads", "frame wait (GPU, vblank)", "input/pause/stereo prep", "audio update",
+    "GPU submit (gate, early, end)",
 };
 
 // The frame profiler's per-room report: each zone's exclusive time per frame, biggest first, then the GML profile.
@@ -976,6 +977,9 @@ int main(int argc, char** argv) {
         runner->deltaTime = (int64_t) (frameStartNow - lastFrameStartTime) / 1000.0 / (double) stepsPerFrame;
         lastFrameStartTime = frameStartNow;
 
+#ifdef N3DS_FRAME_PROFILER
+        int inputZone = N3DSZone_enter(N3DS_ZONE_INPUT);
+#endif
         RunnerKeyboard_beginFrame(runner->keyboard);
         RunnerGamepad_beginFrame(runner->gamepads);
         RunnerMouse_beginFrame(runner->mouse);
@@ -992,6 +996,9 @@ int main(int argc, char** argv) {
         bool paused = N3DSPause_update();
         // Stereoscopic 3D for this frame: decided before the step, which may open the frame (and start its recording).
         N3DSRenderer_stereoPrepare(renderer, !paused && !N3DSPause_isPaused());
+#ifdef N3DS_FRAME_PROFILER
+        N3DSZone_exit(&inputZone);
+#endif
         bool frameOpenBeforeStep = N3DSRenderer_frameIsOpen();
         u64 stepStartTick = svcGetSystemTick();
         {
@@ -1012,7 +1019,10 @@ int main(int argc, char** argv) {
         float dt = (float) (runner->deltaTime / 1000000.0);
         if (0.0f > dt) dt = 0.0f;
         if (dt > 0.1f) dt = 0.1f;
-        runner->audioSystem->vtable->update(runner->audioSystem, dt);
+        {
+            N3DS_ZONE(N3DS_ZONE_AUDIO);
+            runner->audioSystem->vtable->update(runner->audioSystem, dt);
+        }
         // The frameskip's other step(s), with their own input; not once a room change is pending (it happens after
         // the frame's drawing, below).
         for (int32_t extra = 1; extra < stepsPerFrame && runner->pendingRoom < 0 && !runner->shouldExit; extra++) {
@@ -1032,12 +1042,18 @@ int main(int argc, char** argv) {
         N3DSAm2rNative_flushGui(); // oControl's HUD drawing, held back so that the step could run before the GPU wait
         double stepMs = (double) (svcGetSystemTick() - stepStartTick) * 1000.0 / (double) SYSCLOCK_ARM11;
         bool frameOpenedInStep = !frameOpenBeforeStep && N3DSRenderer_frameIsOpen();
-        N3DSRenderer_frameGate();
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_frameGate();
+        }
         N3DSHwtest_shotPoint();
         double waitMs = N3DSRenderer_frameWaitMs();
         double gpuMs = N3DSRenderer_frameGpuMs();
         if (frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
-        N3DSRenderer_importReadAhead(renderer);
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_importReadAhead(renderer);
+        }
 
         bool roomChanged = runner->currentRoom != lastRoom;
         if (roomChanged) {
@@ -1120,7 +1136,10 @@ int main(int argc, char** argv) {
             Runner_drawViews(runner, gameW, gameH, false);
         }
         // The GPU starts on the views while the CPU builds the rest of the frame.
-        if (gEarlyGpu) N3DSRenderer_submitEarly();
+        if (gEarlyGpu) {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_submitEarly();
+        }
         {
             N3DS_ZONE(N3DS_ZONE_POST);
             renderer->vtable->endFrameInit(renderer);
@@ -1182,7 +1201,10 @@ int main(int argc, char** argv) {
         }
         double roomChangeMs = N3DSProf_ms(svcGetSystemTick() - roomChangeStartTick);
         N3DSHwtest_measure();
-        N3DSRenderer_frameEnd();
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_frameEnd();
+        }
         u64 gcStartTick = svcGetSystemTick();
 #ifdef N3DS_FRAME_PROFILER
         int afterFrameZone = N3DSZone_enter(N3DS_ZONE_AFTER_FRAME);
