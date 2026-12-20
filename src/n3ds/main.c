@@ -884,6 +884,22 @@ int main(int argc, char** argv) {
     N3DSPause_init(runner, renderer);
     N3DSLiveMap_init(runner, renderer);
     N3DSAm2r_init(runner);
+#ifdef ENABLE_VM_TRACING
+    // Profiler builds: sdmc:/3ds/am2r/trace.txt, lines "alarm <object>" / "life <object>" / "call <function>" ("*" for all).
+    {
+        FILE* tf = fopen(N3DS_SD_DIR "trace.txt", "r");
+        if (tf != NULL) {
+            char kind[16], name[96];
+            while (fscanf(tf, "%15s %95s", kind, name) == 2) {
+                if (strcmp(kind, "alarm") == 0) shput(vm->alarmsToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "life") == 0) shput(vm->instanceLifecyclesToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "call") == 0) shput(vm->functionCallsToBeTraced, strdup(name), true);
+                logInfo("Trace: %s %s\n", kind, name);
+            }
+            fclose(tf);
+        }
+    }
+#endif
     logInfo("Screen mode: %s\n", N3DS_screenModeName(gScreenMode));
     N3DSFpsCounter fpsCounter = {0};
 #ifdef ENABLE_VM_GML_PROFILER
