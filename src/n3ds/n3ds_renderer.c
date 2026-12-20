@@ -643,10 +643,10 @@ static bool N3DSRenderer_loadPackedDirectAssets(N3DSRenderer* renderer);
 static bool N3DSRenderer_loadRoomManifest(N3DSRenderer* renderer);
 static const N3DSRoomManifestEntry* N3DSRenderer_findRoomManifestEntry(const N3DSRenderer* renderer, uint32_t roomIndex);
 static void N3DSRenderer_prewarmRoomManifestBlobCache(N3DSRenderer* renderer, uint32_t roomIndex, bool* seenPages, uint32_t* remainingBlobBytes);
-// A blocking card read or wait that took over 8 ms: say what it was (the frame log only has the sum).
+// A blocking card read or wait that took over 1.5 ms: say what it was (the frame log only has the sum).
 static void N3DSRenderer_logIoStall(const char* what, uint32_t pageIndex, uint32_t bytes, u64 startTick) {
     double ms = (double) (svcGetSystemTick() - startTick) * 1000.0 / (double) SYSCLOCK_ARM11;
-    if (ms < 8.0) return;
+    if (ms < 1.5) return;
     if (pageIndex == 0xFFFFFFFFu) fprintf(stderr, "N3DS: IO stall %.1f ms: %s (%lu KB)\n", ms, what, (unsigned long) (bytes / 1024u));
     else fprintf(stderr, "N3DS: IO stall %.1f ms: %s, page %lu (%lu KB)\n", ms, what, (unsigned long) pageIndex, (unsigned long) (bytes / 1024u));
 }
