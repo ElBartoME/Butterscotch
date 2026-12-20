@@ -83,7 +83,7 @@ static const char* const gN3DSZoneNames[N3DS_ZONE_COUNT] = {
     "overlays (map, monitor)", "room change", "after frame (gc, files)", "sprites", "sprite parts", "sprite pos",
     "tiles", "tiled", "text", "shapes", "surface draws", "surface targets", "view setup", "blend/alpha state",
     "GPU flushes", "texture loads", "frame wait (GPU, vblank)", "input/pause/stereo prep", "audio update",
-    "GPU submit (gate, early, end)",
+    "GPU submit (gate, early, end)", "GPU tail (CPU waits for GPU)",
 };
 
 // The frame profiler's per-room report: each zone's exclusive time per frame, biggest first, then the GML profile.
@@ -980,6 +980,7 @@ int main(int argc, char** argv) {
 #ifdef N3DS_FRAME_PROFILER
         int inputZone = N3DSZone_enter(N3DS_ZONE_INPUT);
 #endif
+        N3DSRenderer_setEarlyInViews(gEarlyGpu);
         RunnerKeyboard_beginFrame(runner->keyboard);
         RunnerGamepad_beginFrame(runner->gamepads);
         RunnerMouse_beginFrame(runner->mouse);

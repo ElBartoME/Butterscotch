@@ -62,6 +62,7 @@ typedef enum {
     N3DS_ZONE_INPUT,         // input scan, pause screen, live map and stereo preparation before the step
     N3DS_ZONE_AUDIO,         // audio system update
     N3DS_ZONE_SUBMIT,        // frame gate, early GPU submit, frame end, read-ahead
+    N3DS_ZONE_GPU_TAIL,      // the CPU waiting at the end of the frame for the GPU to finish drawing
     N3DS_ZONE_COUNT
 } N3DSZone;
 

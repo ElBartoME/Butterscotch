@@ -2247,9 +2247,32 @@ static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer) {
     renderer->lastDrawTexture = NULL;
 }
 
+// The GPU starts on the frame's drawing while the CPU is still building it (early GPU on): from the frame's N-th draw
+// on, what has been recorded goes to the GPU every few dozen draws, instead of all of it after the views.
+#define N3DS_EARLY_FIRST_DRAWS 64u
+#define N3DS_EARLY_STEP_DRAWS 128u
+#define N3DS_EARLY_MAX_SPLITS 6u
+static bool gEarlyInViews;
+static uint32_t gEarlyDraws, gEarlyNextAt, gEarlySplits;
+static bool gFrameOpen;
+void N3DSRenderer_submitEarly(void);
+
+void N3DSRenderer_setEarlyInViews(bool on) {
+    gEarlyInViews = on;
+}
+
 static void N3DSRenderer_noteC2DDraws(N3DSRenderer* renderer, uint32_t drawCount) {
     if (renderer == NULL || drawCount == 0) return;
     renderer->pendingC2DDraws += drawCount;
+    if (gEarlyInViews && gFrameOpen) {
+        gEarlyDraws += drawCount;
+        if (gEarlyDraws >= gEarlyNextAt && gEarlySplits < N3DS_EARLY_MAX_SPLITS) {
+            gEarlyNextAt = gEarlyDraws + N3DS_EARLY_STEP_DRAWS;
+            gEarlySplits++;
+            N3DSRenderer_flushC2DQueue(renderer);
+            N3DSRenderer_submitEarly();
+        }
+    }
     if (renderer->pendingC2DDraws >= N3DS_C2D_FLUSH_DRAW_BUDGET) {
         N3DSRenderer_flushC2DQueue(renderer);
     }
@@ -7085,7 +7108,6 @@ static RendererVtable N3DSRenderer_vtable = {
 // upload: the renderer's vtable is wrapped (n3ds_gate_vtable.inc) so that the first such call opens the frame, wherever
 // it comes from (Samus is drawn to a surface in End Step, for one). The main loop opens it before drawing if no step
 // code did.
-static bool gFrameOpen;
 static double gFrameWaitMs, gFrameGpuMs;
 // Pacing: one frame per tick of C3D_FrameRate, but a frame that is already late starts at once. (C3D_FRAME_SYNCDRAW
 // waits for the next tick after the call; the gate is reached after the step or inside it, so a frame that passed its
@@ -7123,12 +7145,16 @@ void N3DSRenderer_frameGate(void) {
     gFrameWaitMs = (double) (svcGetSystemTick() - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();
     gFrameOpen = true;
+    gEarlyDraws = 0;
+    gEarlyNextAt = N3DS_EARLY_FIRST_DRAWS;
+    gEarlySplits = 0;
     N3DSStereo_frameOpened();
     N3DSGate_runDeferred();
 }
 
 void N3DSRenderer_submitEarly(void) {
     if (!gFrameOpen) return;
+    N3DS_ZONE(N3DS_ZONE_SUBMIT);
     C2D_Flush();
     GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
@@ -7146,7 +7172,10 @@ void N3DSRenderer_frameEnd(void) {
     N3DSHook_drawPendingClear();
     if (gEarlyStarted) {
         C2D_Flush();
-        gxCmdQueueWait(&__C3D_Context, -1);
+        {
+            N3DS_ZONE(N3DS_ZONE_GPU_TAIL);
+            gxCmdQueueWait(&__C3D_Context, -1);
+        }
         gxCmdQueueStop(&__C3D_Context);
         gEarlyStarted = false;
     }
