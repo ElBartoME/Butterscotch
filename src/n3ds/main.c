@@ -209,7 +209,10 @@ static void N3DSDebugMonitor_tickFrame(N3DSDebugMonitor* monitor, const double* 
 }
 
 // On the bottom screen, or on the top one while the bottom one shows the game's pause screen.
-static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Renderer* renderer, bool onTop) {
+static void N3DSDebugMonitor_drawLaidOut(N3DSDebugMonitor* monitor, Renderer* renderer, bool onTop);
+
+// again: the right eye's copy of this frame's monitor (the text laid out for the left eye, so both eyes match).
+static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Renderer* renderer, bool onTop, bool again) {
 #ifdef N3DS_DISABLE_BOTTOM_SCREEN
     (void) monitor;
     (void) runner;
@@ -217,6 +220,10 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
     return;
 #endif
     if (monitor == NULL || runner == NULL || renderer == NULL || monitor->textBuf == NULL) return;
+    if (again && monitor->laidOut) {
+        N3DSDebugMonitor_drawLaidOut(monitor, renderer, onTop);
+        return;
+    }
 
     const char* roomName = "(none)";
     if (runner->currentRoom != NULL && runner->currentRoom->name != NULL && runner->currentRoom->name[0] != '\0') {
@@ -247,26 +254,10 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
     N3DSRenderer_stereoStatus(stereoStatus, sizeof(stereoStatus));
     snprintf(unimplLine, sizeof(unimplLine), "U%lu G %.1f %s", (unsigned long) N3DS_unimplCount(), N3DSRenderer_frameGpuMs(), stereoStatus);
     snprintf(roomLine, sizeof(roomLine), "R %.28s", roomName);
-
-    N3DSRenderer_beginScreenOverlay(renderer, onTop);
-    const float boxX = onTop ? 172.0f : 92.0f;
-    const float boxY = 8.0f;
-    const float boxW = 220.0f;
-    const float boxH = 127.0f;
-    const float textX = boxX + 7.0f;
-    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, boxH, C2D_Color32(8, 10, 16, 218));
-    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, 2.0f, C2D_Color32(77, 118, 255, 245));
-    C2D_DrawRectSolid(boxX, boxY + boxH - 1.0f, N3DS_OVERLAY_DEPTH, boxW, 1.0f, C2D_Color32(32, 46, 78, 230));
     // System-font text, one quad per character (the old per-pixel bitmap font cost ~2000 quads a frame, half of
     // citro2d's per-frame object budget).
     const char* lines[N3DS_MONITOR_LINES] = { "DBG", fpsLine, timeLine, sliceLine, vramLine, ramLine, unimplLine, roomLine };
-    const float xs[N3DS_MONITOR_LINES] = { textX, boxX + 42.0f, textX, textX, textX, textX, textX, textX };
-    const float ys[N3DS_MONITOR_LINES] = { 5.0f, 5.0f, 22.0f, 39.0f, 56.0f, 73.0f, 90.0f, 107.0f };
-    const u32 colors[N3DS_MONITOR_LINES] = {
-        C2D_Color32(255, 255, 255, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
-        C2D_Color32(146, 188, 236, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
-        C2D_Color32(255, 196, 196, 255), C2D_Color32(255, 230, 163, 255),
-    };
+
     bool changed = !monitor->laidOut;
     repeat(N3DS_MONITOR_LINES, i) {
         if (strcmp(monitor->lines[i], lines[i]) != 0) changed = true;
@@ -280,6 +271,26 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
         }
         monitor->laidOut = true;
     }
+    N3DSDebugMonitor_drawLaidOut(monitor, renderer, onTop);
+}
+
+static void N3DSDebugMonitor_drawLaidOut(N3DSDebugMonitor* monitor, Renderer* renderer, bool onTop) {
+    N3DSRenderer_beginScreenOverlay(renderer, onTop);
+    const float boxX = onTop ? 172.0f : 92.0f;
+    const float boxY = 8.0f;
+    const float boxW = 220.0f;
+    const float boxH = 127.0f;
+    const float textX = boxX + 7.0f;
+    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, boxH, C2D_Color32(8, 10, 16, 218));
+    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, 2.0f, C2D_Color32(77, 118, 255, 245));
+    C2D_DrawRectSolid(boxX, boxY + boxH - 1.0f, N3DS_OVERLAY_DEPTH, boxW, 1.0f, C2D_Color32(32, 46, 78, 230));
+    const float xs[N3DS_MONITOR_LINES] = { textX, boxX + 42.0f, textX, textX, textX, textX, textX, textX };
+    const float ys[N3DS_MONITOR_LINES] = { 5.0f, 5.0f, 22.0f, 39.0f, 56.0f, 73.0f, 90.0f, 107.0f };
+    const u32 colors[N3DS_MONITOR_LINES] = {
+        C2D_Color32(255, 255, 255, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
+        C2D_Color32(146, 188, 236, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
+        C2D_Color32(255, 196, 196, 255), C2D_Color32(255, 230, 163, 255),
+    };
     repeat(N3DS_MONITOR_LINES, i) {
         C2D_DrawText(&monitor->texts[i], C2D_WithColor, xs[i], boxY + ys[i], N3DS_OVERLAY_DEPTH, 0.42f, 0.42f, colors[i]);
     }
@@ -1038,7 +1049,7 @@ int main(int argc, char** argv) {
             }
             if (N3DSPause_inPlay() && N3DSLiveMap_available()) N3DSLiveMap_draw();
             else if (N3DSPause_showMapOnBottom()) N3DSRenderer_drawBottomSnapshot(renderer);
-            if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, paused);
+            if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, paused, false);
             if (gFpsCounter) N3DSFpsCounter_draw(&fpsCounter, renderer, debugMonitor.displayedFps);
             // The same top-screen overlays for the right eye when the top screen is in 3D (the frozen frame and the
             // debug monitor while paused, the FPS counter).
@@ -1047,7 +1058,7 @@ int main(int argc, char** argv) {
                 if (paused) {
                     N3DSRenderer_drawFrozenTop(renderer);
                     N3DSAm2r_drawPausedBanner(renderer);
-                    if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, true);
+                    if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, true, true);
                 }
                 if (gFpsCounter) N3DSFpsCounter_draw(&fpsCounter, renderer, debugMonitor.displayedFps);
                 N3DSRenderer_endRightEyeOverlay(renderer, paused);
