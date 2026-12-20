@@ -643,6 +643,14 @@ static bool N3DSRenderer_loadPackedDirectAssets(N3DSRenderer* renderer);
 static bool N3DSRenderer_loadRoomManifest(N3DSRenderer* renderer);
 static const N3DSRoomManifestEntry* N3DSRenderer_findRoomManifestEntry(const N3DSRenderer* renderer, uint32_t roomIndex);
 static void N3DSRenderer_prewarmRoomManifestBlobCache(N3DSRenderer* renderer, uint32_t roomIndex, bool* seenPages, uint32_t* remainingBlobBytes);
+// A blocking card read or wait that took over 8 ms: say what it was (the frame log only has the sum).
+static void N3DSRenderer_logIoStall(const char* what, uint32_t pageIndex, uint32_t bytes, u64 startTick) {
+    double ms = (double) (svcGetSystemTick() - startTick) * 1000.0 / (double) SYSCLOCK_ARM11;
+    if (ms < 8.0) return;
+    if (pageIndex == 0xFFFFFFFFu) fprintf(stderr, "N3DS: IO stall %.1f ms: %s (%lu KB)\n", ms, what, (unsigned long) (bytes / 1024u));
+    else fprintf(stderr, "N3DS: IO stall %.1f ms: %s, page %lu (%lu KB)\n", ms, what, (unsigned long) pageIndex, (unsigned long) (bytes / 1024u));
+}
+
 static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, N3DSDirectTextureAsset* asset, const char* relativePath);
 static N3DSDynamicCaptureTPAG* N3DSRenderer_getDynamicCaptureTPAG(N3DSRenderer* renderer, int32_t tpagIndex);
 static void N3DSRenderer_freeDynamicCaptureTPAG(N3DSRenderer* renderer, N3DSDynamicCaptureTPAG* capture);
@@ -1428,8 +1436,10 @@ static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, 
         return false;
     }
     u64 ioStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     bool readOk = fread(blobData, 1, (size_t) entry.dataSize, renderer->packedDirectAssetFile) == (size_t) entry.dataSize;
     N3DSProf_end(N3DS_PROF_IO, ioStart);
+    N3DSRenderer_logIoStall(relativePath, 0xFFFFFFFFu, entry.dataSize, stallStart);
     if (!readOk) {
         free(blobData);
         return false;
@@ -1671,8 +1681,10 @@ static bool N3DSRenderer_claimPageBlob(N3DSRenderer* renderer, uint32_t pageInde
         return false;
     }
     u64 waitStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     while (page->asyncState == N3DS_BLOB_LOADING) CondVar_Wait(&loader->done, &loader->lock);
     N3DSProf_end(N3DS_PROF_IO, waitStart);
+    N3DSRenderer_logIoStall("wait for loader", pageIndex, page->dataSize, stallStart);
     LightLock_Unlock(&loader->lock);
     return N3DSRenderer_adoptPageBlob(renderer, pageIndex);
 }
@@ -1733,8 +1745,10 @@ static bool N3DSRenderer_ensurePageBlobLoaded(N3DSRenderer* renderer, uint32_t p
         fseek(pageFile, (long) dataOffset, SEEK_SET);
     }
     u64 ioStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     bool readOk = fread(page->t3xData, 1, (size_t) size, pageFile) == (size_t) size;
     N3DSProf_end(N3DS_PROF_IO, ioStart);
+    N3DSRenderer_logIoStall("page read", pageIndex, size, stallStart);
     if (!readOk) {
         free(page->t3xData);
         page->t3xData = NULL;
@@ -2102,9 +2116,11 @@ static bool N3DSRenderer_ensureDirectTextureBlobLoaded(N3DSRenderer* renderer, N
     }
 
     u64 ioStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     bool ok = fread(blobData, 1, (size_t) size, file) == (size_t) size;
     fclose(file);
     N3DSProf_end(N3DS_PROF_IO, ioStart);
+    N3DSRenderer_logIoStall(relativePath, 0xFFFFFFFFu, size, stallStart);
     if (!ok) {
         free(blobData);
         return false;
