@@ -29,7 +29,7 @@ static uint32_t N3DSAm2rNative_expectedHash(const char* name) {
         { "gml_Object_oErisSegment_Draw_0", 0x914ebc7b },
         { "gml_Object_oWaterFXV2_Draw_0", 0xd53d8f59 },
         { "gml_Object_oWater_Draw_0", 0x06c129a6 },
-        { "gml_Object_oBackground_Draw_0", 0 }, // taken on trust until its device hash is known
+        { "gml_Object_oBackground_Draw_0", 0x49cac72a },
     };
     for (size_t k = 0; k < sizeof(kHashes) / sizeof(kHashes[0]); k++) {
         if (strcmp(kHashes[k].name, name) == 0) return kHashes[k].hash;
