@@ -559,6 +559,11 @@ bool N3DSRenderer_stereoEnabled(void);
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
+// citro2d hooks (see "citro2d hooks" below).
+static bool gInOwnClear;
+static C3D_RenderTarget* gHookTarget;
+static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent);
+static void N3DSHook_forgetTarget(C3D_RenderTarget* target);
 static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer);
 
 static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
@@ -5274,10 +5279,13 @@ static void N3DSRenderer_fillTargetOpaque(N3DSRenderer* renderer, u32 rgba) {
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     renderer->appliedBlendKey = 0;
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    gInOwnClear = true;
     C2D_DrawRectSolid(0.0f, 0.0f, 0.5f, w, h, rgba);
+    gInOwnClear = false;
     C2D_Flush();
     N3DSRenderer_applyBlendState(renderer);
     N3DSRenderer_applyAlphaState(renderer);
+    if (renderer->activeSceneTarget == N3DS_SCENE_TARGET_SURFACE) N3DSHook_targetCleared(gHookTarget, (rgba >> 24) == 0u);
 }
 
 // ===[ citro2d hooks ]===
@@ -5324,6 +5332,184 @@ static void N3DSHook_drawPendingClear(void) {
     }
 }
 
+// Drawn-area tracking: a render target cleared to transparent (draw_clear_alpha(0, 0), a new surface) remembers the
+// box around everything drawn into it since. Drawing it then only draws that box: the rest is see-through. AM2R's HUD
+// surface covers the whole screen but holds a strip at the top. Every write to a render target goes through these
+// hooks (draws; C2D_TargetClear; the 3D layer's C3D_RenderTargetClear calls N3DSHook_forgetTarget), and a deleted
+// texture or target is forgotten, so the box can only be too big, never too small.
+// The blend and alpha test citro3d has now (set only through these, wrapped).
+void __real_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr, GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha);
+void __real_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref);
+static GPU_BLENDEQUATION gBlendEq = GPU_BLEND_ADD;
+static GPU_BLENDFACTOR gBlendSrc = GPU_SRC_ALPHA, gBlendDst = GPU_ONE_MINUS_SRC_ALPHA;
+static GPU_BLENDFACTOR gBlendSrcA = GPU_SRC_ALPHA, gBlendDstA = GPU_ONE_MINUS_SRC_ALPHA;
+static bool gAlphaTestOn = false;
+
+void __wrap_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr, GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha) {
+    gBlendEq = colorEq == alphaEq ? colorEq : (GPU_BLENDEQUATION) 0xFF;
+    gBlendSrc = srcClr;
+    gBlendDst = dstClr;
+    gBlendSrcA = srcAlpha;
+    gBlendDstA = dstAlpha;
+    __real_C3D_AlphaBlend(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
+}
+
+void __wrap_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref) {
+    gAlphaTestOn = enable && function != GPU_ALWAYS;
+    __real_C3D_AlphaTest(enable, function, ref);
+}
+
+#define N3DS_DRAWN_MAX 32
+typedef struct {
+    C3D_RenderTarget* target; // NULL: free
+    void* buf;
+    float x0, y0, x1, y1;     // empty while x1 <= x0
+} N3DSDrawnArea;
+static N3DSDrawnArea gDrawn[N3DS_DRAWN_MAX];
+static uint32_t gDrawnNext = 0;
+static bool gInOwnClear = false;
+static bool gTrackDrawnAreas = true;
+
+static N3DSDrawnArea* N3DSHook_findDrawn(C3D_RenderTarget* target) {
+    if (target == NULL) return NULL;
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].target == target && gDrawn[i].buf == target->frameBuf.colorBuf) return &gDrawn[i];
+    }
+    return NULL;
+}
+
+static void N3DSHook_forgetTarget(C3D_RenderTarget* target) {
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].target == target) gDrawn[i].target = NULL;
+    }
+}
+
+static void N3DSHook_forgetBuffer(const void* buf) {
+    if (buf == NULL) return;
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].buf == buf) gDrawn[i].target = NULL;
+    }
+}
+
+// After a clear of the whole target: see-through (start a new box) or not (no box).
+static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent) {
+    if (target == NULL || target->linked) return; // the screens are never drawn from
+    N3DSDrawnArea* area = N3DSHook_findDrawn(target);
+    if (!transparent || !gTrackDrawnAreas) {
+        if (area != NULL) area->target = NULL;
+        return;
+    }
+    if (area == NULL) {
+        area = &gDrawn[gDrawnNext];
+        gDrawnNext = (gDrawnNext + 1u) % N3DS_DRAWN_MAX;
+    }
+    area->target = target;
+    area->buf = target->frameBuf.colorBuf;
+    area->x0 = area->y0 = 0.0f;
+    area->x1 = area->y1 = -1.0f;
+}
+
+// A draw into the current target covering this box (in its pixels); unknown: no box anymore.
+static void N3DSHook_drew(bool known, float x0, float y0, float x1, float y1) {
+    if (gInOwnClear || gHookTarget == NULL || gHookTarget->linked) return;
+    N3DSDrawnArea* area = N3DSHook_findDrawn(gHookTarget);
+    if (area == NULL) return;
+    if (!known) {
+        area->target = NULL;
+        return;
+    }
+    if (area->x1 <= area->x0) {
+        area->x0 = x0; area->y0 = y0; area->x1 = x1; area->y1 = y1;
+    } else {
+        if (x0 < area->x0) area->x0 = x0;
+        if (y0 < area->y0) area->y0 = y0;
+        if (x1 > area->x1) area->x1 = x1;
+        if (y1 > area->y1) area->y1 = y1;
+    }
+}
+
+static void N3DSHook_drewImage(const C2D_DrawParams* params) {
+    if (params == NULL) {
+        N3DSHook_drew(false, 0, 0, 0, 0);
+        return;
+    }
+    float w = fabsf(params->pos.w), h = fabsf(params->pos.h);
+    if (params->angle != 0.0f) {
+        float r = sqrtf(w * w + h * h);
+        N3DSHook_drew(true, params->pos.x - r, params->pos.y - r, params->pos.x + r, params->pos.y + r);
+        return;
+    }
+    float x0 = params->pos.x - params->center.x, y0 = params->pos.y - params->center.y;
+    if (params->pos.w < 0.0f) x0 -= w;
+    if (params->pos.h < 0.0f) y0 -= h;
+    N3DSHook_drew(true, x0, y0, x0 + w, y0 + h);
+}
+
+// Drawing a see-through target: only the box drawn into it. True when that took care of the draw.
+static bool N3DSHook_drawDrawnPart(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint, bool* drawn) {
+    if (img.tex == NULL || img.subtex == NULL || params == NULL || params->angle != 0.0f || params->pos.w <= 0.0f ||
+        params->pos.h <= 0.0f) {
+        return false;
+    }
+    // Only where a see-through pixel leaves the destination as it is: added, scaled by 1 - its alpha (0) or by 1
+    // (a copy, which replaces, isn't).
+    if (gBlendEq != GPU_BLEND_ADD || (gBlendDst != GPU_ONE_MINUS_SRC_ALPHA && gBlendDst != GPU_ONE) ||
+        (gBlendDstA != GPU_ONE_MINUS_SRC_ALPHA && gBlendDstA != GPU_ONE) || (tint != NULL && gBlendSrc != GPU_SRC_ALPHA)) {
+        return false;
+    }
+    N3DSDrawnArea* area = NULL;
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].target != NULL && gDrawn[i].buf == img.tex->data && gDrawn[i].target->frameBuf.colorBuf == img.tex->data) {
+            area = &gDrawn[i];
+            break;
+        }
+    }
+    if (area == NULL) return false;
+    const Tex3DS_SubTexture* sub = img.subtex;
+    float texW = (float) img.tex->width, texH = (float) img.tex->height;
+    // The image's part of the texture, in texture pixels from the top-left (v = 1 is the top row).
+    float sx0 = sub->left * texW, sx1 = sub->right * texW, sy0 = (1.0f - sub->top) * texH, sy1 = (1.0f - sub->bottom) * texH;
+    if (sx1 <= sx0 || sy1 <= sy0) return false; // flipped: leave it
+    *drawn = true;
+    if (area->x1 <= area->x0) return true; // nothing in it
+    // The box, a pixel bigger (filtering), on whole pixels.
+    float bx0 = floorf(area->x0) - 1.0f, by0 = floorf(area->y0) - 1.0f, bx1 = ceilf(area->x1) + 1.0f, by1 = ceilf(area->y1) + 1.0f;
+    float cx0 = sx0 > bx0 ? sx0 : bx0, cy0 = sy0 > by0 ? sy0 : by0, cx1 = sx1 < bx1 ? sx1 : bx1, cy1 = sy1 < by1 ? sy1 : by1;
+    if (cx1 <= cx0 || cy1 <= cy0) return true;
+    if (cx0 == sx0 && cy0 == sy0 && cx1 == sx1 && cy1 == sy1) return false; // all of it: as it was
+    float kx = params->pos.w / (sx1 - sx0), ky = params->pos.h / (sy1 - sy0);
+    Tex3DS_SubTexture part = *sub;
+    part.width = (u16) (cx1 - cx0);
+    part.height = (u16) (cy1 - cy0);
+    part.left = cx0 / texW;
+    part.right = cx1 / texW;
+    part.top = 1.0f - cy0 / texH;
+    part.bottom = 1.0f - cy1 / texH;
+    C2D_Image partImage = { .tex = img.tex, .subtex = &part };
+    C2D_DrawParams partParams = *params;
+    partParams.pos.x = params->pos.x - params->center.x + (cx0 - sx0) * kx;
+    partParams.pos.y = params->pos.y - params->center.y + (cy0 - sy0) * ky;
+    partParams.pos.w = (cx1 - cx0) * kx;
+    partParams.pos.h = (cy1 - cy0) * ky;
+    partParams.center.x = partParams.center.y = 0.0f;
+    N3DSHook_drewImage(&partParams);
+    *drawn = __real_C2D_DrawImage(partImage, &partParams, tint);
+    return true;
+}
+
+void __real_C3D_TexDelete(C3D_Tex* tex);
+void __real_C3D_RenderTargetDelete(C3D_RenderTarget* target);
+
+void __wrap_C3D_TexDelete(C3D_Tex* tex) {
+    if (tex != NULL) N3DSHook_forgetBuffer(tex->data);
+    __real_C3D_TexDelete(tex);
+}
+
+void __wrap_C3D_RenderTargetDelete(C3D_RenderTarget* target) {
+    N3DSHook_forgetTarget(target);
+    __real_C3D_RenderTargetDelete(target);
+}
+
 void __wrap_C2D_SceneSize(u32 width, u32 height, bool tilt) {
     gHookTargetW = (float) (tilt ? height : width);
     gHookTargetH = (float) (tilt ? width : height);
@@ -5341,27 +5527,28 @@ bool __wrap_C3D_FrameDrawOn(C3D_RenderTarget* target) {
 }
 
 bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {
+    if (gPendingClearTarget == NULL) {
+        bool drawn = false;
+        if (N3DSHook_drawDrawnPart(img, params, tint, &drawn)) return drawn;
+    }
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onImage(img, params);
 #endif
+    N3DSHook_drewImage(params);
     if (gPendingClearTarget != NULL) {
         N3DSRenderer* renderer = gHookRenderer;
-        uint32_t key = renderer != NULL ? renderer->appliedBlendKey : 0u;
         bool covers = false;
         if (params != NULL && params->angle == 0.0f && params->pos.w > 0.0f && params->pos.h > 0.0f) {
             float x0 = params->pos.x - params->center.x, y0 = params->pos.y - params->center.y;
             covers = x0 <= 0.01f && y0 <= 0.01f && x0 + params->pos.w >= gHookTargetW - 0.01f &&
                 y0 + params->pos.h >= gHookTargetH - 0.01f;
         }
-        // The key: equation | src << 4 | dst << 8 | srcA << 12 | dstA << 16 (N3DSRenderer_applyBlendState).
-        bool normal = key != 0u && (key & 0xFu) == GPU_BLEND_ADD && ((key >> 8) & 0xFu) == GPU_ONE_MINUS_SRC_ALPHA;
-        if (covers && tint == NULL && normal && renderer != NULL && !renderer->alphaTestEnabled) {
+        bool normal = gBlendEq == GPU_BLEND_ADD && gBlendDst == GPU_ONE_MINUS_SRC_ALPHA;
+        if (covers && tint == NULL && normal && !gAlphaTestOn && renderer != NULL) {
             gPendingClearTarget = NULL;
             gDroppedClears++;
             C2D_Flush();
-            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, (GPU_BLENDFACTOR) ((key >> 4) & 0xFu), GPU_ZERO,
-                (GPU_BLENDFACTOR) ((key >> 12) & 0xFu), GPU_ZERO);
-            C3D_AlphaTest(false, GPU_ALWAYS, 0);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, gBlendSrc, GPU_ZERO, gBlendSrcA, GPU_ZERO);
             bool drawn = __real_C2D_DrawImage(img, params, tint);
             C2D_Flush();
             renderer->appliedBlendKey = 0;
@@ -5378,6 +5565,10 @@ bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 c
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onRect(x, y, w, h);
 #endif
+    {
+        float x0 = w < 0.0f ? x + w : x, y0 = h < 0.0f ? y + h : y;
+        N3DSHook_drew(true, x0, y0, x0 + fabsf(w), y0 + fabsf(h));
+    }
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
@@ -5386,22 +5577,35 @@ bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onTriangle(x0, y0, x1, y1, x2, y2);
 #endif
+    N3DSHook_drew(true, fminf(x0, fminf(x1, x2)), fminf(y0, fminf(y1, y2)), fmaxf(x0, fmaxf(x1, x2)), fmaxf(y0, fmaxf(y1, y2)));
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
 }
 
 bool __wrap_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float thickness, float depth) {
+    float t = fabsf(thickness);
+    N3DSHook_drew(true, fminf(x0, x1) - t, fminf(y0, y1) - t, fmaxf(x0, x1) + t, fmaxf(y0, y1) + t);
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawLine(x0, y0, clr0, x1, y1, clr1, thickness, depth);
 }
 
 bool __wrap_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
+    float ex0 = w < 0.0f ? x + w : x, ey0 = h < 0.0f ? y + h : y;
+    N3DSHook_drew(true, ex0, ey0, ex0 + fabsf(w), ey0 + fabsf(h));
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawEllipse(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
 
 void __wrap_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, float z, float scaleX, float scaleY, ...) {
     N3DSHook_drawPendingClear();
+    if (text != NULL) {
+        // Its box, as wide again on each side for the alignments (right, centred, justified).
+        float tw = 0.0f, th = 0.0f;
+        C2D_TextGetDimensions(text, fabsf(scaleX), fabsf(scaleY), &tw, &th);
+        N3DSHook_drew(true, x - tw - 2.0f, y - 2.0f, x + tw + 2.0f, y + th + 2.0f);
+    } else {
+        N3DSHook_drew(false, 0, 0, 0, 0);
+    }
     // The optional arguments, in citro2d's order: the colour (C2D_WithColor), then the wrap width (C2D_WordWrap).
     va_list va;
     va_start(va, scaleY);
@@ -5418,6 +5622,7 @@ void __wrap_C2D_TargetClear(C3D_RenderTarget* target, u32 color) {
     if (gPendingClearTarget == target) gPendingClearTarget = NULL; // cleared anyway
     else N3DSHook_drawPendingClear();
     __real_C2D_TargetClear(target, color);
+    N3DSHook_targetCleared(target, (color >> 24) == 0u);
 }
 
 static void N3DSRenderer_clearScreen(Renderer* base, uint32_t color, float alpha) {
