@@ -895,7 +895,7 @@ void N3DSRenderer_stereoSetEnabled(bool enabled) {
 // Before the frame's step: whether it is drawn in 3D (the option, the slider, and the game on the top screen).
 void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    float slider = osGet3DSliderState();
+    float slider = N3DSInput_sliderState();
     gStereo.shift = gStereo.maxShift * slider;
     gStereo.wanted = gStereo.enabled && gameOnTop && gStereo.shift >= 0.5f && renderer != NULL && !renderer->hostOnBottom;
 }

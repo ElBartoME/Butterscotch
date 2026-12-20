@@ -29,3 +29,6 @@ void N3DSInput_injectButton(Runner* runner, int32_t index);
 void N3DSScreenshot_request(int32_t frame);
 // Call right after C3D_FrameBegin: the previous frame is finished and still in the top screen's color buffer.
 void N3DSScreenshot_captureIfRequested(Renderer* renderer);
+
+// The 3D slider (0..1), or what the test harness set it to ("slider <frame> <value>").
+float N3DSInput_sliderState(void);

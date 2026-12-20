@@ -96,6 +96,13 @@ static u32 N3DSInput_keyFromName(const char* name) {
     return 0;
 }
 
+static float gSliderOverride = -1.0f;
+
+// The 3D slider (0..1), or what the test harness set it to.
+float N3DSInput_sliderState(void) {
+    return gSliderOverride >= 0.0f ? gSliderOverride : osGet3DSliderState();
+}
+
 static void N3DSInput_loadHarness(void) {
     FILE* f = fopen(N3DS_SD_DIR "harness.txt", "r");
     if (f == NULL) return;
@@ -130,6 +137,14 @@ static void N3DSInput_loadHarness(void) {
         if (sscanf(line, "goto %d %47s", &frame, gotoRoom) == 2) {
             N3DSHarnessCmd c = { .kind = 4, .frame = frame, .length = 1, .anchor = (int32_t) arrlen(gAnchors) - 1 };
             snprintf(c.room, sizeof(c.room), "%s", gotoRoom);
+            arrput(gHarness, c);
+            continue;
+        }
+        // "slider <frame> <0..1>": the 3D slider reads as that from then on (the emulator's is fixed).
+        float sliderValue = 0.0f;
+        if (sscanf(line, "slider %d %f", &frame, &sliderValue) == 2) {
+            N3DSHarnessCmd c = { .kind = 6, .frame = frame, .length = 1, .anchor = (int32_t) arrlen(gAnchors) - 1,
+                .x = (int) (sliderValue * 1000.0f) };
             arrput(gHarness, c);
             continue;
         }
@@ -296,6 +311,10 @@ u32 N3DSInput_update(Runner* runner) {
         if (c->kind == 0 && f >= c->frame && f < c->frame + c->length) held |= c->key;
         if (c->kind == 1 && f == c->frame) N3DSScreenshot_request(gFrame);
         if (c->kind == 2 && f == c->frame) gExitRequested = true;
+        if (c->kind == 6 && f == c->frame) {
+            gSliderOverride = (float) c->x / 1000.0f;
+            logInfo("Harness: 3D slider %.2f\n", gSliderOverride);
+        }
         if (c->kind == 4 && f == c->frame) {
             int32_t roomIndex = N3DSGml_roomIndex(c->room);
             if (roomIndex >= 0) runner->pendingRoom = roomIndex;
