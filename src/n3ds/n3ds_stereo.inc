@@ -623,6 +623,14 @@ static void N3DSStereo_frameOpened(void) {
 // Test switch (Display page): 0 normal; 1 the whole 3D drawing runs but the screen stays in 2D mode; 2 the screen is in 3D mode
 // but only the left eye is drawn (flat, no right-eye work).
 static int gStereoTest = 0;
+static u64 gStereoReplayTicks = 0;
+
+// The CPU time the right eye's replay took since the last call, in ms.
+double N3DSRenderer_takeStereoReplayMs(void) {
+    double ms = (double) gStereoReplayTicks * 1000.0 / (double) SYSCLOCK_ARM11;
+    gStereoReplayTicks = 0;
+    return ms;
+}
 
 void N3DSRenderer_setStereoTest(int mode) {
     gStereoTest = mode;
@@ -1136,6 +1144,7 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     uint32_t currentSnapshot = UINT32_MAX;
     bool discard = false;
     int32_t nextComposite = 0; // splits are made in record order and don't overlap
+    u64 replayStartTick = svcGetSystemTick();
     gStereo.replayedCalls = 0;
     gStereo.recordedCalls = 0;
     size_t at = 0, end = arrlenu(gStereo.records);
@@ -1190,6 +1199,7 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     for (int i = gStereo.splitCount; i < N3DS_STEREO_MAX_SPLITS; i++) N3DSStereo_releaseFg(renderer, &gStereo.splits[i]);
     N3DSRenderer_flushC2DQueue(renderer);
     gStereo.replaying = false;
+    gStereoReplayTicks += svcGetSystemTick() - replayStartTick;
     N3DSStereo_swapEyes(renderer);
     N3DSStereo_buryZombies(renderer);
     renderer->bottomTarget = bottom;

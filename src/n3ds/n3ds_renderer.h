@@ -66,6 +66,7 @@ bool N3DSRenderer_isTPAGOpaque(Renderer* renderer, int32_t tpagIndex);
 bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);
+double N3DSRenderer_takeStereoReplayMs(void);
 C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getBottomTarget(Renderer* renderer);

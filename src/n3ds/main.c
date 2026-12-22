@@ -953,7 +953,7 @@ int main(int argc, char** argv) {
     u64 lastSlowLogMs = 0;
     struct {
         uint32_t frames;
-        double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs;
+        double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs, replayMs;
         // Time from one frame's start to the next (the cadence the player sees): buckets and spread.
         uint32_t interval[5], tick[3], span[5];
         double intervalSum, intervalSumSq;
@@ -1078,10 +1078,10 @@ int main(int argc, char** argv) {
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;
                 logInfo("Room perf: %s %lu frames, %.1f fps; avg step %.2f + wait %.2f + draw %.2f ms (frame %.2f), worst %.0f ms; "
-                        "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances\n",
+                        "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances; right eye %.2f ms\n",
                     lastRoom->name, (unsigned long) roomStats.frames, n * 1000.0 / (roomStats.frameMs > 0.0 ? roomStats.frameMs : 1.0),
                     roomStats.stepMs / n, roomStats.waitMs / n, roomStats.drawMs / n, roomStats.frameMs / n, roomStats.worstMs,
-                    roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n);
+                    roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n, roomStats.replayMs / n);
                 logInfo("Room tick: %s refreshes per frame: 1: %lu, 2: %lu, 3+: %lu; drawing span (from the gate to the end) under 12 ms: %lu, 12-14: %lu, 14-15.5: %lu, 15.5-16.7: %lu, over 16.7: %lu\n",
                     lastRoom->name, (unsigned long) roomStats.tick[0], (unsigned long) roomStats.tick[1], (unsigned long) roomStats.tick[2],
                     (unsigned long) roomStats.span[0], (unsigned long) roomStats.span[1], (unsigned long) roomStats.span[2],
@@ -1268,6 +1268,7 @@ int main(int argc, char** argv) {
             roomStats.stepMs += stepMs;
             roomStats.waitMs += waitMs;
             roomStats.drawMs += drawMs;
+            roomStats.replayMs += N3DSRenderer_takeStereoReplayMs();
             roomStats.frameMs += frameTimes[N3DS_FT_FRAME];
             roomStats.gpuMs += gpuMs;
             roomStats.interval[intervalMs < 15.0 ? 0 : intervalMs < 18.0 ? 1 : intervalMs < 25.0 ? 2 : intervalMs < 40.0 ? 3 : 4]++;
