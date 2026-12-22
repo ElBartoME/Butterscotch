@@ -7241,13 +7241,13 @@ static double gLastSpanMs; // the previous frame: from its gate to the GPU finis
 // How much earlier than the refresh a frame is started while 3D is on, at most (ms): the 3D frame's drawing, the right eye
 // and the transfer of both eyes, ends too close to the refresh that shows it, and a frame that ends just after it is
 // shown a refresh late (one frame twice, the next one skipped).
-#define N3DS_START_LEAD_MS 4.0
+#define N3DS_START_LEAD_MS 2.0
 #define N3DS_START_LEAD_REANCHOR 64u
 static u32 gShownPrev;
 static struct {
     uint32_t interval[4]; // refreshes between two shown frames: 0, 1, 2, 3+
     uint32_t margin[4];   // time from the GPU finishing to the refresh that shows it: under 0.5 ms, 0.5-1, 1-2, over 2
-} gShown;
+} gShown[2]; // 0: per room, 1: periodic (every few seconds)
 
 static void N3DSRenderer_queueFinished(gxCmdQueue_s* queue) {
     gQueueFinishTick = svcGetSystemTick();
@@ -7274,20 +7274,20 @@ static void N3DSRenderer_noteShown(void) {
     u32 refreshes = (u32) ((double) since / period) + 1u;
     u32 shown = gAnchorCounter[use] + refreshes;
     double marginMs = ((double) refreshes * period - (double) since) * 1000.0 / (double) SYSCLOCK_ARM11;
-    gShown.margin[marginMs < 0.5 ? 0 : marginMs < 1.0 ? 1 : marginMs < 2.0 ? 2 : 3]++;
+    for (int k = 0; k < 2; k++) gShown[k].margin[marginMs < 0.5 ? 0 : marginMs < 1.0 ? 1 : marginMs < 2.0 ? 2 : 3]++;
     if (gShownHavePrev) {
         u32 d = shown - gShownPrev;
         if (d > 1000u) d = 0;
-        gShown.interval[d > 3u ? 3 : d]++;
+        for (int k = 0; k < 2; k++) gShown[k].interval[d > 3u ? 3 : d]++;
     }
     gShownPrev = shown;
     gShownHavePrev = true;
 }
 
-void N3DSRenderer_takeShown(uint32_t interval[4], uint32_t margin[4]) {
-    memcpy(interval, gShown.interval, sizeof(gShown.interval));
-    memcpy(margin, gShown.margin, sizeof(gShown.margin));
-    memset(&gShown, 0, sizeof(gShown));
+void N3DSRenderer_takeShown(int which, uint32_t interval[4], uint32_t margin[4]) {
+    memcpy(interval, gShown[which].interval, sizeof(gShown[which].interval));
+    memcpy(margin, gShown[which].margin, sizeof(gShown[which].margin));
+    memset(&gShown[which], 0, sizeof(gShown[which]));
 }
 
 static bool N3DSStereo_lastFrameShown(void);
@@ -7296,8 +7296,9 @@ static void N3DSRenderer_paceFrame(void) {
     u32 now[2] = { C3D_FrameCounter(0), C3D_FrameCounter(1) };
     // 3D: start the frame a little before the refresh (see N3DS_START_LEAD_MS), by the refresh times counted from the
     // last real wake. The frames in between are woken by the refresh itself, to renew that anchor.
-    double lead = N3DSStereo_lastFrameShown() && gStereoTest != 3 ? gLastSpanMs - 6.0 : 0.0;
-    if (lead > N3DS_START_LEAD_MS) lead = N3DS_START_LEAD_MS;
+    double maxLead = gStereoTest == 3 ? 0.0 : gStereoTest == 4 ? 4.0 : gStereoTest == 5 ? 6.0 : N3DS_START_LEAD_MS;
+    double lead = N3DSStereo_lastFrameShown() ? gLastSpanMs - 6.0 : 0.0;
+    if (lead > maxLead) lead = maxLead;
     u32 target = gPacedTick[0] + 1u;
     if (lead > 0.5 && gShownHaveAnchor && gCalibrated && gSinceAnchor < N3DS_START_LEAD_REANCHOR && now[0] == gPacedTick[0]) {
         u64 refresh = gAnchorTick[1] + (u64) ((double) (u32) (target - gAnchorCounter[1]) * gPeriod);

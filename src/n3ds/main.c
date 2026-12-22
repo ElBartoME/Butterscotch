@@ -608,7 +608,7 @@ int N3DS_getStereoTest(void) {
 }
 
 void N3DS_cycleStereoTest(void) {
-    gStereoTest = (gStereoTest + 1) % 4;
+    gStereoTest = (gStereoTest + 1) % 6;
     N3DSRenderer_setStereoTest(gStereoTest);
 }
 
@@ -1095,7 +1095,7 @@ int main(int argc, char** argv) {
                 }
                 {
                     uint32_t shown[4], margin[4];
-                    N3DSRenderer_takeShown(shown, margin);
+                    N3DSRenderer_takeShown(0, shown, margin);
                     logInfo("Room shown: %s refreshes between shown frames: 0: %lu, 1: %lu, 2: %lu, 3+: %lu; GPU finished before the refresh that shows it by under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
                         lastRoom->name, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
                         (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);
@@ -1337,6 +1337,17 @@ int main(int argc, char** argv) {
                 (double) statsFrames / seconds, statsStepMs / statsFrames, statsDrawMs / statsFrames, statsWaitMs / statsFrames, (unsigned) statsFrames, statsMaxFrameMs,
                 runner->currentRoom != NULL ? runner->currentRoom->name : "-",
                 (unsigned long) (mi.uordblks / 1024u), (unsigned long) (linearSpaceFree() / 1024u), (unsigned long) effects);
+            {
+                static const char* const modeNames[] = { "normal", "2d screen", "flat 3d", "no lead", "lead 4", "lead 6" };
+                uint32_t shown[4], margin[4];
+                N3DSRenderer_takeShown(1, shown, margin);
+                uint32_t total = shown[0] + shown[1] + shown[2] + shown[3];
+                if (total > 0u)
+                    logInfo("Shown [%s]: %lu frames, refreshes between shown frames 0: %lu, 1: %lu, 2: %lu, 3+: %lu (uneven %.1f%%); GPU margin under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
+                        modeNames[N3DS_getStereoTest() % 6], (unsigned long) total, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
+                        100.0 * (double) (total - shown[1]) / (double) total,
+                        (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);
+            }
 #ifdef N3DS_FRAME_PROFILER
             N3DS_logInstanceCounts(runner);
 #endif

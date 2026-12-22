@@ -67,7 +67,7 @@ bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);
 double N3DSRenderer_takeStereoReplayMs(void);
-void N3DSRenderer_takeShown(uint32_t interval[4], uint32_t margin[4]);
+void N3DSRenderer_takeShown(int which, uint32_t interval[4], uint32_t margin[4]);
 C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getBottomTarget(Renderer* renderer);
