@@ -87,6 +87,8 @@ static inline bool Renderer_isFiniteFloat(float v) { return isfinite(v); }
 #define N3DS_C2D_FLUSH_DRAW_BUDGET 2048u
 #define N3DS_PERF_LOG_INTERVAL_FRAMES 30u
 #define N3DS_ATLAS_TRACE_LOG_PATH N3DS_SD_DIR "atlas_trace.log"
+#define N3DS_PAGE_HINTS_PATH N3DS_SD_DIR "pagehints.bin"
+#define N3DS_PAGE_HINTS_MAGIC 0x48503350u /* P3PH */
 
 typedef struct {
     uint16_t width;
@@ -219,6 +221,7 @@ typedef struct {
     bool ready;
     bool pinned;
     bool readAhead; // queued by the sprite read-ahead: imported ahead of use (N3DSRenderer_importReadAhead)
+    uint32_t hintEpoch; // the room visit that last noted this page in the learned page hints
     uint16_t width;
     uint16_t height;
     uint32_t textureFormat;
@@ -507,6 +510,15 @@ typedef struct {
     int32_t feedbackSourceId;
     uint32_t feedbackFrame;
     const Room* lastPrewarmedRoom;
+    // Learned page hints: the atlas pages each room really drew (a bitmap per room), kept in pagehints.bin and queued for the
+    // background loader when the room starts. The manifest and the room's instances miss what appears mid-room (enemies,
+    // explosions, items): each was a 25-60 ms read from the card the first frame it was drawn.
+    uint8_t* roomHints;
+    uint32_t roomHintRooms;
+    uint32_t roomHintStride;
+    uint32_t hintRoomIndex;
+    uint32_t hintEpoch;
+    bool roomHintsDirty;
     N3DSCachedTextLayout cachedTextLayout;
     N3DSResolvedAssetPathEntry* resolvedAssetPathCache;
     N3DSPackedDirectAssetMapEntry* packedDirectAssetMap;
@@ -1924,9 +1936,52 @@ static bool N3DSRenderer_evictLRUPage(N3DSRenderer* renderer, uint32_t excludePa
     return N3DSRenderer_evictLRUPageIdle(renderer, excludePageIndex, 1u);
 }
 
+static void N3DSRenderer_noteHintPage(N3DSRenderer* renderer, uint32_t pageIndex) {
+    if (renderer->roomHints == NULL || renderer->hintRoomIndex >= renderer->roomHintRooms) return;
+    N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
+    if (page->hintEpoch == renderer->hintEpoch) return;
+    page->hintEpoch = renderer->hintEpoch;
+    uint8_t* row = renderer->roomHints + (size_t) renderer->hintRoomIndex * renderer->roomHintStride;
+    uint8_t bit = (uint8_t) (1u << (pageIndex & 7u));
+    if ((row[pageIndex >> 3] & bit) == 0) {
+        row[pageIndex >> 3] |= bit;
+        renderer->roomHintsDirty = true;
+    }
+}
+
+static void N3DSRenderer_loadPageHints(N3DSRenderer* renderer, uint32_t roomCount) {
+    if (renderer->atlasPageCount == 0 || roomCount == 0) return;
+    renderer->roomHintRooms = roomCount;
+    renderer->roomHintStride = (renderer->atlasPageCount + 7u) / 8u;
+    renderer->roomHints = safeCalloc((size_t) roomCount * renderer->roomHintStride, 1);
+    renderer->hintRoomIndex = UINT32_MAX;
+    FILE* file = fopen(N3DS_PAGE_HINTS_PATH, "rb");
+    if (file == NULL) return;
+    uint32_t header[3];
+    if (fread(header, sizeof(header), 1, file) == 1 && header[0] == N3DS_PAGE_HINTS_MAGIC &&
+        header[1] == renderer->atlasPageCount && header[2] == roomCount) {
+        if (fread(renderer->roomHints, 1, (size_t) roomCount * renderer->roomHintStride, file) != (size_t) roomCount * renderer->roomHintStride) {
+            memset(renderer->roomHints, 0, (size_t) roomCount * renderer->roomHintStride);
+        }
+    }
+    fclose(file);
+}
+
+static void N3DSRenderer_savePageHints(N3DSRenderer* renderer) {
+    if (renderer->roomHints == NULL || !renderer->roomHintsDirty) return;
+    renderer->roomHintsDirty = false;
+    FILE* file = fopen(N3DS_PAGE_HINTS_PATH, "wb");
+    if (file == NULL) return;
+    uint32_t header[3] = { N3DS_PAGE_HINTS_MAGIC, renderer->atlasPageCount, renderer->roomHintRooms };
+    fwrite(header, sizeof(header), 1, file);
+    fwrite(renderer->roomHints, 1, (size_t) renderer->roomHintRooms * renderer->roomHintStride, file);
+    fclose(file);
+}
+
 static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageIndex) {
     if (pageIndex >= renderer->atlasPageCount) return false;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
+    N3DSRenderer_noteHintPage(renderer, pageIndex);
     uint32_t pageBytes = N3DSRenderer_getPageVRAMBytes(renderer, page);
     if (page->ready) {
         page->lastUsedStamp = ++renderer->atlasUseCounter;
@@ -3749,6 +3804,14 @@ static void N3DSRenderer_prewarmRoomBlobCache(N3DSRenderer* renderer, Runner* ru
     if (roomIndex != UINT32_MAX) {
         N3DSRenderer_prewarmRoomManifestBlobCache(renderer, roomIndex, seenPages, &remainingBlobBytes);
         if (remainingBlobBytes == 0) goto done;
+        if (renderer->roomHints != NULL && roomIndex < renderer->roomHintRooms) {
+            const uint8_t* row = renderer->roomHints + (size_t) roomIndex * renderer->roomHintStride;
+            repeat(renderer->atlasPageCount, hintPage) {
+                if ((row[hintPage >> 3] & (1u << (hintPage & 7u))) == 0) continue;
+                (void) N3DSRenderer_prewarmPageBlobOnly(renderer, seenPages, (uint32_t) hintPage, &remainingBlobBytes);
+                if (remainingBlobBytes == 0) goto done;
+            }
+        }
     }
 
     repeat(8, i) {
@@ -3814,6 +3877,22 @@ void N3DSRenderer_prewarmRoom(Renderer* base, Runner* runner) {
     if (roomChanged && !renderer->isNew3DS) {
         renderer->pendingOld3DSAtlasFlush = true;
     }
+    if (roomChanged) {
+        N3DSRenderer_savePageHints(renderer);
+        DataWin* hintDw = renderer->base.dataWin;
+        renderer->hintRoomIndex = (hintDw != NULL && hintDw->room.rooms != NULL && room >= hintDw->room.rooms && room < hintDw->room.rooms + hintDw->room.count)
+            ? (uint32_t) (room - hintDw->room.rooms) : UINT32_MAX;
+        renderer->hintEpoch++;
+        if (renderer->roomHints != NULL && renderer->hintRoomIndex < renderer->roomHintRooms) {
+            const uint8_t* hintRow = renderer->roomHints + (size_t) renderer->hintRoomIndex * renderer->roomHintStride;
+            uint32_t known = 0;
+            repeat(renderer->roomHintStride, hintByte) {
+                uint8_t v = hintRow[hintByte];
+                while (v != 0) { known += v & 1u; v >>= 1; }
+            }
+            logInfo("N3DS: page hints: %lu pages known for this room\n", (unsigned long) known);
+        }
+    }
     renderer->lastPrewarmedRoom = room;
     N3DSRenderer_prewarmRoomBlobCache(renderer, runner);
 }
@@ -3856,6 +3935,7 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
         N3DSRenderer_setStartupError(renderer, "Failed to load 3DS graphics atlas");
     }
     N3DSRenderer_buildDirectAssetMaps(renderer);
+    if (renderer->atlasLoaded && dataWin != NULL) N3DSRenderer_loadPageHints(renderer, dataWin->room.count);
     (void) N3DSRenderer_loadPackedDirectAssets(renderer);
     (void) N3DSRenderer_loadRoomManifest(renderer);
     renderer->atlasTraceMask = safeCalloc(renderer->atlasItemCount > 0 ? renderer->atlasItemCount : 1u, sizeof(uint8_t));
@@ -3880,6 +3960,9 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
 
 static void N3DSRenderer_destroy(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+    N3DSRenderer_savePageHints(renderer);
+    free(renderer->roomHints);
+    renderer->roomHints = NULL;
     repeat(renderer->atlasPageCount, i) {
         N3DSRenderer_unloadPage(renderer, (uint32_t) i);
         N3DSRenderer_unloadPageBlob(renderer, (uint32_t) i);
