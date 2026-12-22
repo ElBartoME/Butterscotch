@@ -620,9 +620,6 @@ static void N3DSStereo_frameOpened(void) {
     if (gStereo.recording) N3DSStereo_captureState(renderer, &gStereo.startState);
 }
 
-// Test switch (Display page): 3 normal 3D without the earlier frame start; 0 normal; 1 the whole 3D drawing runs but the screen stays in 2D mode; 2 the screen is in 3D mode
-// but only the left eye is drawn (flat, no right-eye work); 4 no near layer (the right eye draws the near parts again).
-static int gStereoTest = 0;
 static u64 gStereoReplayTicks = 0;
 
 // The CPU time the right eye's replay took since the last call, in ms.
@@ -630,17 +627,6 @@ double N3DSRenderer_takeStereoReplayMs(void) {
     double ms = (double) gStereoReplayTicks * 1000.0 / (double) SYSCLOCK_ARM11;
     gStereoReplayTicks = 0;
     return ms;
-}
-
-static bool gStereoSplitConfigured = true;
-
-static void N3DSStereo_applySplitSetting(void) {
-    gStereo.splitEnabled = gStereoSplitConfigured && gStereoTest != 4;
-}
-
-void N3DSRenderer_setStereoTest(int mode) {
-    gStereoTest = mode;
-    N3DSStereo_applySplitSetting();
 }
 
 static void N3DSStereo_setShown(bool shown) {
@@ -933,8 +919,7 @@ void N3DSRenderer_logVramState(Renderer* base, const char* tag) {
 #endif
 
 void N3DSRenderer_stereoSetSplit(bool on) {
-    gStereoSplitConfigured = on;
-    N3DSStereo_applySplitSetting();
+    gStereo.splitEnabled = on;
 }
 
 void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift) {
@@ -1088,8 +1073,8 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     // eyes): turning it off and on again for one frame flickers.
     // A frame that wasn't recorded (the frame opened before 3D was wanted) keeps the mode as it was: toggling it for one
     // frame is the flicker.
-    N3DSStereo_setShown(gStereoTest == 1 ? false : gStereo.wanted && (recorded || gStereo.shownLastFrame));
-    bool show = recorded && !gStereo.failed && !renderer->hostOnBottom && arrlenu(gStereo.records) > 0 && gStereoTest != 2;
+    N3DSStereo_setShown(gStereo.wanted && (recorded || gStereo.shownLastFrame));
+    bool show = recorded && !gStereo.failed && !renderer->hostOnBottom && arrlenu(gStereo.records) > 0;
     N3DSStereoState endState;
     N3DSStereoBaseState endBase;
     if (show) {
