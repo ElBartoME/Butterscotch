@@ -7238,10 +7238,10 @@ static u32 gCalCounter;
 static bool gCalibrated;
 static u32 gSinceAnchor;
 static double gLastSpanMs; // the previous frame: from its gate to the GPU finishing it
-// How much earlier than the refresh a frame is started while 3D is on (ms): the 3D frame's drawing, the right eye
+// How much earlier than the refresh a frame is started while 3D is on, at most (ms): the 3D frame's drawing, the right eye
 // and the transfer of both eyes, ends too close to the refresh that shows it, and a frame that ends just after it is
 // shown a refresh late (one frame twice, the next one skipped).
-#define N3DS_START_LEAD_MS 2.0
+#define N3DS_START_LEAD_MS 4.0
 #define N3DS_START_LEAD_REANCHOR 64u
 static u32 gShownPrev;
 static struct {
