@@ -7296,7 +7296,7 @@ static void N3DSRenderer_paceFrame(void) {
     u32 now[2] = { C3D_FrameCounter(0), C3D_FrameCounter(1) };
     // 3D: start the frame a little before the refresh (see N3DS_START_LEAD_MS), by the refresh times counted from the
     // last real wake. The frames in between are woken by the refresh itself, to renew that anchor.
-    double maxLead = gStereoTest == 3 ? 0.0 : gStereoTest == 4 ? 4.0 : gStereoTest == 5 ? 6.0 : N3DS_START_LEAD_MS;
+    double maxLead = gStereoTest == 3 ? 0.0 : N3DS_START_LEAD_MS;
     double lead = N3DSStereo_lastFrameShown() ? gLastSpanMs - 6.0 : 0.0;
     if (lead > maxLead) lead = maxLead;
     u32 target = gPacedTick[0] + 1u;

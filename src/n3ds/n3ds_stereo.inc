@@ -621,7 +621,7 @@ static void N3DSStereo_frameOpened(void) {
 }
 
 // Test switch (Display page): 3 normal 3D without the earlier frame start; 0 normal; 1 the whole 3D drawing runs but the screen stays in 2D mode; 2 the screen is in 3D mode
-// but only the left eye is drawn (flat, no right-eye work).
+// but only the left eye is drawn (flat, no right-eye work); 4 no near layer (the right eye draws the near parts again).
 static int gStereoTest = 0;
 static u64 gStereoReplayTicks = 0;
 
@@ -632,8 +632,15 @@ double N3DSRenderer_takeStereoReplayMs(void) {
     return ms;
 }
 
+static bool gStereoSplitConfigured = true;
+
+static void N3DSStereo_applySplitSetting(void) {
+    gStereo.splitEnabled = gStereoSplitConfigured && gStereoTest != 4;
+}
+
 void N3DSRenderer_setStereoTest(int mode) {
     gStereoTest = mode;
+    N3DSStereo_applySplitSetting();
 }
 
 static void N3DSStereo_setShown(bool shown) {
@@ -926,7 +933,8 @@ void N3DSRenderer_logVramState(Renderer* base, const char* tag) {
 #endif
 
 void N3DSRenderer_stereoSetSplit(bool on) {
-    gStereo.splitEnabled = on;
+    gStereoSplitConfigured = on;
+    N3DSStereo_applySplitSetting();
 }
 
 void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift) {
