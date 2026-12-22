@@ -24,5 +24,3 @@ void N3DS_setFrameskip(bool on);
 bool N3DS_getFpsCounter(void);
 void N3DS_setFpsCounter(bool on);
 // The GPU starts on the frame's views while the CPU builds the rest (N3DSRenderer_submitEarly). On at every start.
-bool N3DS_getEarlyGpu(void);
-void N3DS_setEarlyGpu(bool on);
