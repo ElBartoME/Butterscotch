@@ -608,7 +608,7 @@ int N3DS_getStereoTest(void) {
 }
 
 void N3DS_cycleStereoTest(void) {
-    gStereoTest = (gStereoTest + 1) % 3;
+    gStereoTest = (gStereoTest + 1) % 4;
     N3DSRenderer_setStereoTest(gStereoTest);
 }
 

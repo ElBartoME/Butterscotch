@@ -7232,6 +7232,17 @@ static volatile u64 gQueueFinishTick;
 static u64 gAnchorTick[2];
 static u32 gAnchorCounter[2];
 static bool gShownHaveAnchor, gShownHavePrev;
+static double gPeriod = (double) SYSCLOCK_ARM11 / 59.8261; // ticks per counter step, calibrated from the anchors
+static u64 gCalTick;
+static u32 gCalCounter;
+static bool gCalibrated;
+static u32 gSinceAnchor;
+static double gLastSpanMs; // the previous frame: from its gate to the GPU finishing it
+// How much earlier than the refresh a frame is started while 3D is on (ms): the 3D frame's drawing, the right eye
+// and the transfer of both eyes, ends too close to the refresh that shows it, and a frame that ends just after it is
+// shown a refresh late (one frame twice, the next one skipped).
+#define N3DS_START_LEAD_MS 2.0
+#define N3DS_START_LEAD_REANCHOR 64u
 static u32 gShownPrev;
 static struct {
     uint32_t interval[4]; // refreshes between two shown frames: 0, 1, 2, 3+
@@ -7257,7 +7268,8 @@ static void N3DSRenderer_noteShown(void) {
     u64 finish = gQueueFinishTick;
     int use = finish >= gAnchorTick[1] ? 1 : 0;
     if (finish < gAnchorTick[use]) return;
-    const double period = (double) SYSCLOCK_ARM11 / 59.8261;
+    const double period = gPeriod;
+    if (finish > gGateDoneTick) gLastSpanMs = (double) (finish - gGateDoneTick) * 1000.0 / (double) SYSCLOCK_ARM11;
     u64 since = finish - gAnchorTick[use];
     u32 refreshes = (u32) ((double) since / period) + 1u;
     u32 shown = gAnchorCounter[use] + refreshes;
@@ -7278,8 +7290,28 @@ void N3DSRenderer_takeShown(uint32_t interval[4], uint32_t margin[4]) {
     memset(&gShown, 0, sizeof(gShown));
 }
 
+static bool N3DSStereo_lastFrameShown(void);
+
 static void N3DSRenderer_paceFrame(void) {
     u32 now[2] = { C3D_FrameCounter(0), C3D_FrameCounter(1) };
+    // 3D: start the frame a little before the refresh (see N3DS_START_LEAD_MS), by the refresh times counted from the
+    // last real wake. The frames in between are woken by the refresh itself, to renew that anchor.
+    double lead = N3DSStereo_lastFrameShown() && gStereoTest != 3 ? gLastSpanMs - 6.0 : 0.0;
+    if (lead > N3DS_START_LEAD_MS) lead = N3DS_START_LEAD_MS;
+    u32 target = gPacedTick[0] + 1u;
+    if (lead > 0.5 && gShownHaveAnchor && gCalibrated && gSinceAnchor < N3DS_START_LEAD_REANCHOR && now[0] == gPacedTick[0]) {
+        u64 refresh = gAnchorTick[1] + (u64) ((double) (u32) (target - gAnchorCounter[1]) * gPeriod);
+        u64 go = refresh - (u64) (lead * (double) SYSCLOCK_ARM11 / 1000.0);
+        u64 at = svcGetSystemTick();
+        if (go > at && go - at < (u64) (SYSCLOCK_ARM11 / 50)) {
+            svcSleepThread((s64) ((double) (go - at) * 1000000000.0 / (double) SYSCLOCK_ARM11));
+            gSinceAnchor++;
+            gTickDelta = 1;
+            gPacedTick[0] = target;
+            gPacedTick[1] = C3D_FrameCounter(1);
+            return;
+        }
+    }
     bool waited = false;
     while (now[0] == gPacedTick[0] || now[1] == gPacedTick[1]) {
         gspWaitForAnyEvent();
@@ -7295,8 +7327,16 @@ static void N3DSRenderer_paceFrame(void) {
         if (!gShownHaveAnchor) {
             gAnchorTick[0] = gAnchorTick[1];
             gAnchorCounter[0] = gAnchorCounter[1];
+            gCalTick = gAnchorTick[1];
+            gCalCounter = now[0];
+        } else if (now[0] - gCalCounter >= 30u && now[0] - gCalCounter < 100000u) {
+            gPeriod = (double) (gAnchorTick[1] - gCalTick) / (double) (now[0] - gCalCounter);
+            gCalTick = gAnchorTick[1];
+            gCalCounter = now[0];
+            gCalibrated = true;
         }
         gShownHaveAnchor = true;
+        gSinceAnchor = 0;
     }
     gTickDelta = now[0] - gPacedTick[0];
     gPacedTick[0] = now[0];

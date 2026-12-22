@@ -533,14 +533,14 @@ static void N3DSAm2r_refreshPage(void) {
         Instance* early = N3DSAm2r_pageRow(DISPLAY_ROW_EARLY);
         if (early != NULL) N3DSGml_setVarString(early, "optext", N3DS_getEarlyGpu() ? "ON" : "OFF");
         Instance* stereoTest = N3DSAm2r_pageRow(DISPLAY_ROW_STEREOTEST);
-        if (stereoTest != NULL) N3DSGml_setVarString(stereoTest, "optext", N3DS_getStereoTest() == 0 ? "NORMAL" : N3DS_getStereoTest() == 1 ? "2D SCREEN" : "FLAT 3D");
+        if (stereoTest != NULL) N3DSGml_setVarString(stereoTest, "optext", N3DS_getStereoTest() == 0 ? "NORMAL" : N3DS_getStereoTest() == 1 ? "2D SCREEN" : N3DS_getStereoTest() == 2 ? "FLAT 3D" : "NO LEAD");
         const char* tip = selected == DISPLAY_ROW_FRAMESKIP ? "A steady 30 fps at full game speed (draws every other frame)"
             : selected == DISPLAY_ROW_NATIVE ? (N3DSAm2rNative_available() == 0 ? "Not available for this version of the game"
                 : "Busy game scripts run as built-in code: faster, same behaviour")
             : selected == DISPLAY_ROW_FPS ? "A small frame rate counter in the bottom-left corner"
             : selected == DISPLAY_ROW_LIGHTING ? "The dark rooms' light effect. OFF draws them fully lit, which is also faster"
             : selected == DISPLAY_ROW_EARLY ? "The GPU starts drawing before the CPU has finished the frame (faster). ON at every start"
-            : selected == DISPLAY_ROW_STEREOTEST ? "Test only. 2D SCREEN: 3D drawn, screen in 2D mode. FLAT 3D: 3D screen, left eye only"
+            : selected == DISPLAY_ROW_STEREOTEST ? "Test only. 2D SCREEN: 3D drawn, screen in 2D mode. FLAT 3D: left eye only. NO LEAD: 3D as before the earlier frame start"
             : "Back to the options";
         N3DSGml_setGlobalString("tiptext", tip);
         return;

@@ -620,7 +620,7 @@ static void N3DSStereo_frameOpened(void) {
     if (gStereo.recording) N3DSStereo_captureState(renderer, &gStereo.startState);
 }
 
-// Test switch (Display page): 0 normal; 1 the whole 3D drawing runs but the screen stays in 2D mode; 2 the screen is in 3D mode
+// Test switch (Display page): 3 normal 3D without the earlier frame start; 0 normal; 1 the whole 3D drawing runs but the screen stays in 2D mode; 2 the screen is in 3D mode
 // but only the left eye is drawn (flat, no right-eye work).
 static int gStereoTest = 0;
 static u64 gStereoReplayTicks = 0;
