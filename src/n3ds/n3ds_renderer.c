@@ -7224,12 +7224,79 @@ static u32 gTickDelta;
 static u64 gGateDoneTick;
 static bool gPaceLate = true;
 
+// When the frames really reach the screen. The queue's finish callback notes when the GPU finished the frame (its last
+// finish is the one that swaps the buffers; the screen shows the swap at the next refresh). The gate's wakes at a
+// refresh give anchors to count refreshes from.
+static void (*gOrigQueueCallback)(gxCmdQueue_s*);
+static volatile u64 gQueueFinishTick;
+static u64 gAnchorTick[2];
+static u32 gAnchorCounter[2];
+static bool gShownHaveAnchor, gShownHavePrev;
+static u32 gShownPrev;
+static struct {
+    uint32_t interval[4]; // refreshes between two shown frames: 0, 1, 2, 3+
+    uint32_t margin[4];   // time from the GPU finishing to the refresh that shows it: under 0.5 ms, 0.5-1, 1-2, over 2
+} gShown;
+
+static void N3DSRenderer_queueFinished(gxCmdQueue_s* queue) {
+    gQueueFinishTick = svcGetSystemTick();
+    if (gOrigQueueCallback != NULL) gOrigQueueCallback(queue);
+}
+
+static void N3DSRenderer_installShownHook(void) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    gOrigQueueCallback = __C3D_Context.callback;
+    __C3D_Context.callback = N3DSRenderer_queueFinished;
+}
+
+// The previous frame's finish, called when the next frame has opened (its GPU work is done by then).
+static void N3DSRenderer_noteShown(void) {
+    if (!gShownHaveAnchor) return;
+    u64 finish = gQueueFinishTick;
+    int use = finish >= gAnchorTick[1] ? 1 : 0;
+    if (finish < gAnchorTick[use]) return;
+    const double period = (double) SYSCLOCK_ARM11 / 59.8261;
+    u64 since = finish - gAnchorTick[use];
+    u32 refreshes = (u32) ((double) since / period) + 1u;
+    u32 shown = gAnchorCounter[use] + refreshes;
+    double marginMs = ((double) refreshes * period - (double) since) * 1000.0 / (double) SYSCLOCK_ARM11;
+    gShown.margin[marginMs < 0.5 ? 0 : marginMs < 1.0 ? 1 : marginMs < 2.0 ? 2 : 3]++;
+    if (gShownHavePrev) {
+        u32 d = shown - gShownPrev;
+        if (d > 1000u) d = 0;
+        gShown.interval[d > 3u ? 3 : d]++;
+    }
+    gShownPrev = shown;
+    gShownHavePrev = true;
+}
+
+void N3DSRenderer_takeShown(uint32_t interval[4], uint32_t margin[4]) {
+    memcpy(interval, gShown.interval, sizeof(gShown.interval));
+    memcpy(margin, gShown.margin, sizeof(gShown.margin));
+    memset(&gShown, 0, sizeof(gShown));
+}
+
 static void N3DSRenderer_paceFrame(void) {
     u32 now[2] = { C3D_FrameCounter(0), C3D_FrameCounter(1) };
+    bool waited = false;
     while (now[0] == gPacedTick[0] || now[1] == gPacedTick[1]) {
         gspWaitForAnyEvent();
         now[0] = C3D_FrameCounter(0);
         now[1] = C3D_FrameCounter(1);
+        waited = true;
+    }
+    if (waited) {
+        gAnchorTick[0] = gAnchorTick[1];
+        gAnchorCounter[0] = gAnchorCounter[1];
+        gAnchorTick[1] = svcGetSystemTick();
+        gAnchorCounter[1] = now[0];
+        if (!gShownHaveAnchor) {
+            gAnchorTick[0] = gAnchorTick[1];
+            gAnchorCounter[0] = gAnchorCounter[1];
+        }
+        gShownHaveAnchor = true;
     }
     gTickDelta = now[0] - gPacedTick[0];
     gPacedTick[0] = now[0];
@@ -7262,6 +7329,8 @@ void N3DSRenderer_frameGate(void) {
     } else {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     }
+    N3DSRenderer_installShownHook();
+    N3DSRenderer_noteShown();
     gGateDoneTick = svcGetSystemTick();
     gFrameWaitMs = (double) (gGateDoneTick - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();

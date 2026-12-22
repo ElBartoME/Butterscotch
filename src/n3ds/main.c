@@ -1093,6 +1093,13 @@ int main(int argc, char** argv) {
                         lastRoom->name, (unsigned long) roomStats.interval[0], (unsigned long) roomStats.interval[1], (unsigned long) roomStats.interval[2],
                         (unsigned long) roomStats.interval[3], (unsigned long) roomStats.interval[4], mean, var > 0.0 ? sqrt(var) : 0.0);
                 }
+                {
+                    uint32_t shown[4], margin[4];
+                    N3DSRenderer_takeShown(shown, margin);
+                    logInfo("Room shown: %s refreshes between shown frames: 0: %lu, 1: %lu, 2: %lu, 3+: %lu; GPU finished before the refresh that shows it by under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
+                        lastRoom->name, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
+                        (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);
+                }
 #ifdef N3DS_FRAME_PROFILER
                 N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm, runner->dataWin);
 #endif
