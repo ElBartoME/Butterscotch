@@ -601,6 +601,17 @@ void N3DS_setEarlyGpu(bool on) {
     gEarlyGpu = on;
 }
 
+static int gStereoTest = 0;
+
+int N3DS_getStereoTest(void) {
+    return gStereoTest;
+}
+
+void N3DS_cycleStereoTest(void) {
+    gStereoTest = (gStereoTest + 1) % 3;
+    N3DSRenderer_setStereoTest(gStereoTest);
+}
+
 bool N3DS_getFpsCounter(void) {
     return gFpsCounter;
 }

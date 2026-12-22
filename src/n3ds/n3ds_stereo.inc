@@ -620,6 +620,14 @@ static void N3DSStereo_frameOpened(void) {
     if (gStereo.recording) N3DSStereo_captureState(renderer, &gStereo.startState);
 }
 
+// Test switch (Display page): 0 normal; 1 the whole 3D drawing runs but the screen stays in 2D mode; 2 the screen is in 3D mode
+// but only the left eye is drawn (flat, no right-eye work).
+static int gStereoTest = 0;
+
+void N3DSRenderer_setStereoTest(int mode) {
+    gStereoTest = mode;
+}
+
 static void N3DSStereo_setShown(bool shown) {
     if (shown != gStereo.shownLastFrame) gfxSet3D(shown);
     gStereo.shownLastFrame = shown;
@@ -1064,8 +1072,8 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
     // eyes): turning it off and on again for one frame flickers.
     // A frame that wasn't recorded (the frame opened before 3D was wanted) keeps the mode as it was: toggling it for one
     // frame is the flicker.
-    N3DSStereo_setShown(gStereo.wanted && (recorded || gStereo.shownLastFrame));
-    bool show = recorded && !gStereo.failed && !renderer->hostOnBottom && arrlenu(gStereo.records) > 0;
+    N3DSStereo_setShown(gStereoTest == 1 ? false : gStereo.wanted && (recorded || gStereo.shownLastFrame));
+    bool show = recorded && !gStereo.failed && !renderer->hostOnBottom && arrlenu(gStereo.records) > 0 && gStereoTest != 2;
     N3DSStereoState endState;
     N3DSStereoBaseState endBase;
     if (show) {
