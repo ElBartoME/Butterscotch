@@ -441,10 +441,17 @@ static bool N3DSStereo_allocRightEx(N3DSRenderer* renderer, N3DSSurface* surface
     uint16_t w = surface->texture.width, h = surface->texture.height;
     GPU_TEXCOLOR fmt = surface->texture.fmt;
     // Both eyes must look the same: a 32-bit surface gets a 32-bit copy even when that leaves little VRAM (a 16-bit
-    // copy shows steps in gradients), before a 16-bit one is tried.
-    if (!N3DSStereo_allocTexture(renderer, &tmp, w, h, fmt) &&
-        !(fmt == GPU_RGBA8 && lowColour && N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u)) &&
-        !(lowColour && fmt == GPU_RGBA8 && N3DSStereo_allocTexture(renderer, &tmp, w, h, GPU_RGBA5551))) {
+    // copy shows steps in gradients), before a 16-bit one is tried. Textures of freed surfaces wait two frames before
+    // they give their VRAM back (the pause screen's big surface after unpausing): when the copy does not fit, they are
+    // released at once and the copy tried again, so the picture does not go flat for those frames.
+    bool got = false;
+    for (int attempt = 0; attempt < 2 && !got; attempt++) {
+        got = N3DSStereo_allocTexture(renderer, &tmp, w, h, fmt) ||
+            (fmt == GPU_RGBA8 && lowColour && N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u)) ||
+            (lowColour && fmt == GPU_RGBA8 && N3DSStereo_allocTexture(renderer, &tmp, w, h, GPU_RGBA5551));
+        if (!got && (attempt > 0 || !N3DSRenderer_releaseDeferredNow(renderer))) break;
+    }
+    if (!got) {
         gStereo.flatSurfaces++;
         if (gStereo.loggedFailures++ < 8u) {
             logWarn("N3DS 3D: no VRAM for a right-eye copy of a %ux%u surface (%lu KB free): it is shown flat\n",
