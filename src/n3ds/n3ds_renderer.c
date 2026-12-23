@@ -6144,7 +6144,7 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
         logInfo("VRAMDBG freed the waiting textures for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
     }
-    if (!ok && width >= 400) {
+    if (!ok && width >= 400 && width <= 512) {
         for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
             if (&renderer->surfaces[i] != surface) N3DSStereo_releaseRight(renderer, &renderer->surfaces[i]);
         }
