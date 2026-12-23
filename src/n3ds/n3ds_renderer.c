@@ -589,6 +589,15 @@ static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
 // citro2d hooks (see "citro2d hooks" below).
 static bool gInOwnClear;
 static C3D_RenderTarget* gHookTarget;
+// Orb diagnostics: the screen box of the pickup sprite just drawn, and what is drawn over it later in the frame.
+static bool gPickupDraw;
+static bool gOrbValid;
+static float gOrb[4];
+static const char* gOrbKind = "";
+static const void* gOrbTex;
+static int gOrbTexW, gOrbTexH;
+static uint32_t gOrbLogs;
+static uint64_t gOrbSeen[64];
 static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent, bool black);
 static void N3DSHook_forgetTarget(C3D_RenderTarget* target);
 static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int32_t usedH);
@@ -4353,7 +4362,7 @@ static inline void N3DSRenderer_readAhead(N3DSRenderer* renderer, int32_t tpagIn
     }
 }
 
-static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
+static void N3DSRenderer_drawSpriteImpl(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
     N3DS_ZONE(N3DS_ZONE_SPRITE);
     N3DSRenderer_readAhead((N3DSRenderer*) base, tpagIndex);
     if (!Renderer_isFiniteFloat(x) || !Renderer_isFiniteFloat(y) ||
@@ -4470,6 +4479,27 @@ static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, 
         color,
         alpha
     );
+}
+
+static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    bool pickup = false;
+    if (renderer->tpagSprite != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < renderer->baseTPAGCount) {
+        static int8_t* sCache = NULL;
+        DataWin* dw = base->dataWin;
+        int32_t sp = renderer->tpagSprite[tpagIndex];
+        if (sp >= 0 && (uint32_t) sp < dw->sprt.count) {
+            if (sCache == NULL) sCache = safeCalloc(dw->sprt.count, 1);
+            if (sCache[sp] == 0) {
+                const char* nm = dw->sprt.sprites[sp].name;
+                sCache[sp] = (nm != NULL && strstr(nm, "Pickup") != NULL) ? 1 : 2;
+            }
+            pickup = sCache[sp] == 1;
+        }
+    }
+    gPickupDraw = pickup;
+    N3DSRenderer_drawSpriteImpl(base, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
+    gPickupDraw = false;
 }
 
 static void N3DSRenderer_drawSpritePart(Renderer* base, int32_t tpagIndex, int32_t srcOffX, int32_t srcOffY, int32_t srcW, int32_t srcH, float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) {
@@ -5757,6 +5787,22 @@ static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent, b
 // A draw into the current target covering this box (in its pixels); unknown: no box anymore.
 static void N3DSHook_drew(bool known, float x0, float y0, float x1, float y1) {
     if (gInOwnClear || gHookTarget == NULL || gHookTarget->linked) return;
+    if (known) {
+        if (gPickupDraw && strcmp(gOrbKind, "image") == 0) {
+            gOrbValid = true;
+            gOrb[0] = x0; gOrb[1] = y0; gOrb[2] = x1; gOrb[3] = y1;
+        } else if (gOrbValid && gOrbLogs < 80u && x0 < gOrb[2] && x1 > gOrb[0] && y0 < gOrb[3] && y1 > gOrb[1]) {
+            bool covers = x0 <= gOrb[0] && x1 >= gOrb[2] && y0 <= gOrb[1] && y1 >= gOrb[3];
+            uint64_t key = ((uint64_t) (uintptr_t) gOrbTex << 8) ^ ((uint64_t) (uint32_t) gOrbTexW << 40) ^ ((uint64_t) (uint32_t) gOrbTexH << 52) ^ (uint64_t) (uintptr_t) gOrbKind ^ (covers ? 0x5555u : 0u);
+            uint32_t slot = (uint32_t) ((key * 11400714819323198485ull) >> 58);
+            if (gOrbSeen[slot] != key) {
+                gOrbSeen[slot] = key;
+                gOrbLogs++;
+                logInfo("ORB overlap (%s) %s tex %p %dx%d box %.1f,%.1f-%.1f,%.1f over orb %.1f,%.1f-%.1f,%.1f\n", covers ? "covers" : "partial",
+                    gOrbKind, gOrbTex, gOrbTexW, gOrbTexH, x0, y0, x1, y1, gOrb[0], gOrb[1], gOrb[2], gOrb[3]);
+            }
+        }
+    }
     N3DSDrawnArea* area = N3DSHook_findDrawn(gHookTarget);
     if (area == NULL) return;
     if (!known) {
@@ -5902,7 +5948,12 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onImage(img, params);
 #endif
+    gOrbKind = "image";
+    gOrbTex = img.tex != NULL ? (const void*) img.tex->data : NULL;
+    gOrbTexW = img.subtex != NULL ? (int) img.subtex->width : 0;
+    gOrbTexH = img.subtex != NULL ? (int) img.subtex->height : 0;
     N3DSHook_drewImage(params);
+    gOrbKind = "";
     if (gPendingClearTarget != NULL) {
         N3DSRenderer* renderer = gHookRenderer;
         bool covers = false;
@@ -5935,7 +5986,9 @@ bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 c
 #endif
     {
         float x0 = w < 0.0f ? x + w : x, y0 = h < 0.0f ? y + h : y;
+        gOrbKind = "rect"; gOrbTex = NULL; gOrbTexW = (int) w; gOrbTexH = (int) h;
         N3DSHook_drew(true, x0, y0, x0 + fabsf(w), y0 + fabsf(h));
+        gOrbKind = "";
     }
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
@@ -5945,7 +5998,9 @@ bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onTriangle(x0, y0, x1, y1, x2, y2);
 #endif
+    gOrbKind = "triangle"; gOrbTex = NULL; gOrbTexW = gOrbTexH = 0;
     N3DSHook_drew(true, fminf(x0, fminf(x1, x2)), fminf(y0, fminf(y1, y2)), fmaxf(x0, fmaxf(x1, x2)), fmaxf(y0, fmaxf(y1, y2)));
+    gOrbKind = "";
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
 }
@@ -5959,7 +6014,9 @@ bool __wrap_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 c
 
 bool __wrap_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
     float ex0 = w < 0.0f ? x + w : x, ey0 = h < 0.0f ? y + h : y;
+    gOrbKind = "ellipse"; gOrbTex = NULL; gOrbTexW = gOrbTexH = 0;
     N3DSHook_drew(true, ex0, ey0, ex0 + fabsf(w), ey0 + fabsf(h));
+    gOrbKind = "";
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawEllipse(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
@@ -7446,6 +7503,7 @@ void N3DSRenderer_beforeGxCommand(void) {
 }
 
 void N3DSRenderer_frameEnd(void) {
+    gOrbValid = false;
     N3DSRenderer_frameGate();
     N3DSHook_drawPendingClear();
     if (gEarlyStarted) {
