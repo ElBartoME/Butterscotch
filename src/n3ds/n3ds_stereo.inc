@@ -952,6 +952,10 @@ void N3DSRenderer_stereoSetEnabled(bool enabled) {
 }
 
 // Before the frame's step: whether it is drawn in 3D (the option, the slider, and the game on the top screen).
+#ifdef N3DS_FRAME_PROFILER
+static uint32_t gStereoTraceFrames = 0;
+#endif
+
 void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     float slider = N3DSInput_sliderState();
@@ -972,6 +976,7 @@ void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
         if (renderer != NULL && (gStereo.wanted != lastWanted || (++counter % 900u) == 0u)) {
             N3DSRenderer_logVramState(base, gStereo.wanted != lastWanted ? (gStereo.wanted ? "3D on" : "3D off") : "periodic");
         }
+        if (gStereo.wanted && !lastWanted) gStereoTraceFrames = 90;
         lastWanted = gStereo.wanted;
     }
 #endif
@@ -1106,6 +1111,21 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
         }
     }
 #ifdef N3DS_FRAME_PROFILER
+    if (gStereoTraceFrames > 0 && gStereo.wanted) {
+        gStereoTraceFrames--;
+        uint32_t dependent = 0, valid = 0, withRight = 0;
+        for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+            const N3DSSurface* s = &renderer->surfaces[i];
+            if (s->texture.data == NULL) continue;
+            if (i < arrlen(gStereo.eyeDependent) && gStereo.eyeDependent[i]) dependent++;
+            if (s->rightValid) valid++;
+            if (s->rightTarget != NULL) withRight++;
+        }
+        logInfo("3D trace %lu: show %d recorded %d dependent %lu rightValid %lu rightCopies %lu flatSurfaces %lu records %lu vram free %lu KB\n",
+            (unsigned long) renderer->frameSequence, (int) show, (int) recorded, (unsigned long) dependent, (unsigned long) valid,
+            (unsigned long) withRight, (unsigned long) gStereo.flatSurfaces, (unsigned long) arrlenu(gStereo.records),
+            (unsigned long) (vramSpaceFree() / 1024u));
+    }
     if (!show && gStereo.wanted) {
         static uint32_t loggedFlat = 0;
         if (loggedFlat++ < 400u) {
