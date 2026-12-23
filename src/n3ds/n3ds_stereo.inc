@@ -1079,7 +1079,24 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
         if (surface == NULL) continue;
         // It was the same for both eyes until now: the right eye starts from the left's pixels (as they are after the
         // left eye's drawing; the playback draws over them).
-        if (N3DSStereo_allocRight(renderer, surface)) {
+        bool got = N3DSStereo_allocRight(renderer, surface);
+        if (!got) {
+            // Out of VRAM: copies held by surfaces that were drawn into this frame but don't differ between the eyes
+            // (the room restore's frames gave them one before it was known which surfaces matter) are taken back.
+            bool stole = false;
+            for (size_t j = 0; j < surfaceCount; j++) {
+                N3DSSurface* other = N3DSRenderer_getSurface(renderer, (int32_t) j);
+                if (other == NULL || j == i || !written[j] || gStereo.eyeDependent[j] || other->rightTarget == NULL) continue;
+                other->stereoIndependent = true;
+                N3DSStereo_releaseRight(renderer, other);
+                stole = true;
+            }
+            if (stole) {
+                N3DSRenderer_releaseDeferredNow(renderer);
+                got = N3DSStereo_allocRight(renderer, surface);
+            }
+        }
+        if (got) {
             N3DSStereo_gpuCopy(renderer, &surface->texture, surface->rightTarget);
             surface->rightNeedsClear = false;
             surface->rightValid = true;
