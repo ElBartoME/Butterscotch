@@ -6839,6 +6839,16 @@ static N3DSSurface* N3DSRenderer_feedbackCopy(Renderer* base, int32_t surfaceID)
     return copy;
 }
 
+typedef struct {
+    bool valid;
+    uint32_t frame;
+    int32_t surfaceID, srcLeft, srcTop, srcWidth, srcHeight;
+    float x, y, xscale, yscale, alpha;
+    uint32_t color;
+} N3DSTopPicture;
+static N3DSTopPicture gTopPicture;
+static bool gHoldingTopPicture;
+
 static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
     N3DS_ZONE(N3DS_ZONE_SURFACE_DRAW);
     N3DSRenderer* renderer = (N3DSRenderer*) base;
@@ -6851,11 +6861,37 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
     }
 #endif
     if (surface == NULL) return;
+    if (renderer->activeSceneTarget == N3DS_SCENE_TARGET_TOP && !gHoldingTopPicture) {
+        // The picture that fills the top screen: kept, to show again if a frame draws none (the last frame of a room
+        // before AM2R's transition draws nothing there: a black frame between the room and its fade-out).
+        float w = (float) (srcWidth < 0 ? surface->width : srcWidth) * fabsf(xscale);
+        float h = (float) (srcHeight < 0 ? surface->height : srcHeight) * fabsf(yscale);
+        if (w >= 396.0f && h >= 236.0f && angleDeg == 0.0f) {
+            gTopPicture = (N3DSTopPicture) { .valid = true, .frame = renderer->frameSequence, .surfaceID = surfaceID, .srcLeft = srcLeft, .srcTop = srcTop,
+                .srcWidth = srcWidth, .srcHeight = srcHeight, .x = x, .y = y, .xscale = xscale, .yscale = yscale, .color = color, .alpha = alpha };
+        }
+    }
     if (surfaceID == renderer->currentTargetSurface) {
         surface = N3DSRenderer_feedbackCopy(base, surfaceID);
         if (surface == NULL) return;
     }
     N3DSRenderer_drawSurfaceRegion(base, surface, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color, alpha);
+}
+
+// A frame that drew no picture on the top screen shows the previous frame's picture again (once: not a second frame in
+// a row, so a room that really draws nothing stays black).
+void N3DSRenderer_holdTopPicture(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (!gTopPicture.valid || gTopPicture.frame == renderer->frameSequence || gTopPicture.frame + 1u != renderer->frameSequence) return;
+    if (renderer->hostOnBottom) return;
+    if (gTopPicture.surfaceID < 0 || N3DSRenderer_getSurface(renderer, gTopPicture.surfaceID) == NULL) return;
+    N3DSRenderer_sceneBeginTarget(renderer, N3DS_SCENE_TARGET_TOP, false);
+    gHoldingTopPicture = true;
+    N3DSRenderer_drawSurface(base, gTopPicture.surfaceID, gTopPicture.srcLeft, gTopPicture.srcTop, gTopPicture.srcWidth, gTopPicture.srcHeight,
+        gTopPicture.x, gTopPicture.y, gTopPicture.xscale, gTopPicture.yscale, 0.0f, gTopPicture.color, gTopPicture.alpha);
+    gHoldingTopPicture = false;
+    gTopPicture.frame = renderer->frameSequence; // counts as drawn: a second black frame is left alone
+    N3DSRenderer_flushC2DQueue(renderer);
 }
 
 static void N3DSRenderer_drawSurfaceColor(Renderer* base, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {

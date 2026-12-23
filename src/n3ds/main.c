@@ -1168,6 +1168,7 @@ int main(int argc, char** argv) {
         {
             // The right eye (when the frame is in 3D): the frame's drawing played back with far layers moved.
             N3DS_ZONE(N3DS_ZONE_GUI);
+            if (!paused) N3DSRenderer_holdTopPicture(renderer);
             N3DSRenderer_stereoFinish(renderer);
             N3DS_FILL_LABEL(N3DS_FILL_NONE);
         }

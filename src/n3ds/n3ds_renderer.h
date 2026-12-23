@@ -90,6 +90,7 @@ void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug 
 void N3DSRenderer_setSkipHiddenViews(bool on);
 void N3DSRenderer_stereoPrepare(Renderer* renderer, bool gameOnTop);
 bool N3DSRenderer_stereoFinish(Renderer* renderer);
+void N3DSRenderer_holdTopPicture(Renderer* renderer);
 void N3DSRenderer_logDiag(Renderer* renderer);
 // Stretch the game to the whole top screen (else integer scale, centred).
 void N3DSRenderer_setStretchToScreen(Renderer* renderer, bool stretch);
