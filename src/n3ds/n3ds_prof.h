@@ -114,6 +114,7 @@ uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, doubl
 #define N3DS_FILL_LABEL(label) (gN3DSFillLabel = (label))
 // Log every draw (target, rect, texture) of the frames between on and off.
 void N3DSFill_dumpFrame(bool on);
+void N3DSFill_takeFrame(double* screenRect, double* screenImage);
 #include <citro2d.h>
 void N3DSFill_onSceneSize(u32 width, u32 height, bool tilt);
 void N3DSFill_onScissor(float usedW, float usedH);
