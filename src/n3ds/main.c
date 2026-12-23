@@ -958,7 +958,14 @@ int main(int argc, char** argv) {
         u64 frameStartTick = svcGetSystemTick();
 #ifdef N3DS_FRAME_PROFILER
         // One frame of each room in full (FillDump: lines), once it has settled.
-        N3DSFill_dumpFrame(roomStats.frames == 200);
+        {
+            // And the first frames of a room transition (rm_transition and the room after it): what reaches the screen.
+            const char* curName = runner->currentRoom != NULL ? runner->currentRoom->name : "";
+            bool traceFrame = roomStats.frames <= 6 &&
+                (strcmp(curName, "rm_transition") == 0 || (lastRoom != NULL && strcmp(lastRoom->name, "rm_transition") == 0));
+            if (traceFrame) logInfo("FillDump: --- frame %d (%s), room frame %lu\n", (int) runner->frameCount, curName, (unsigned long) roomStats.frames);
+            N3DSFill_dumpFrame(roomStats.frames == 200 || traceFrame);
+        }
 #endif
         memset(gN3DSProfTicks, 0, sizeof(gN3DSProfTicks));
         gN3DSProfFlushes = 0;
