@@ -121,7 +121,7 @@ void N3DSGml_destroy(Instance* inst) {
     Runner_destroyInstance(gRunner, inst, true);
 }
 
-static int32_t N3DSGml_varId(const char* name) {
+int32_t N3DSGml_varId(const char* name) {
     if (gRunner == NULL || gRunner->vmContext == NULL) return -1;
     ptrdiff_t slot = shgeti(gRunner->vmContext->varNameMap, (char*) name);
     return slot >= 0 ? gRunner->vmContext->varNameMap[slot].value : -1;

@@ -1,4 +1,8 @@
 #include "instance.h"
+
+int32_t gN3dsLimitSpaceVarId = -1;
+int32_t gN3dsZeroDisplayXVarId = -1;
+double gN3dsLimitSpace = 80.0;
 #include "vm.h"
 
 #include <stdlib.h>

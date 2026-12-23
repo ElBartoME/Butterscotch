@@ -282,7 +282,7 @@ static RValue hookDamagePlayerPush(MAYBE_UNUSED VMContext* ctx, RValue* args, in
 static int gStereoFar = 1000, gStereoMid = 50, gStereoShift = 5, gStereoSplit = 1, gSkipHiddenView = 1;
 static bool gStereoOn = true;
 static bool gWidth400 = false;
-static double gFullSpace = 0.0;
+static double gFullSpace = 106.0;
 static void N3DSAm2r_applyWidth(void);
 
 static void N3DSAm2r_applyStereo(void) {
@@ -1073,9 +1073,13 @@ static void N3DSAm2r_applyWidth(void) {
     Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
     double space = 0.0;
     if (control == NULL || !N3DSGml_getVar(control, "widescreen_space", &space) || space <= 0.0) return;
+    // From here on the game itself cannot set a wider widescreen_space or a displayx other than 0: it sets them again
+    // in the middle of a frame (the map and other HUD parts are placed from them), not only between frames.
+    gN3dsLimitSpaceVarId = gWidth400 ? N3DSGml_varId("widescreen_space") : -1;
+    gN3dsZeroDisplayXVarId = gWidth400 ? N3DSGml_varId("displayx") : -1;
+    gN3dsLimitSpace = 80.0;
     if (gWidth400) {
         if (space > 80.5) {
-            gFullSpace = space;
             N3DSGml_setVar(control, "widescreen_space", 80.0);
             logInfo("AM2R: screen width 400: widescreen_space %.0f -> 80\n", space);
         }

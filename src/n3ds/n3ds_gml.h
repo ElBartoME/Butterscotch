@@ -57,6 +57,7 @@ void N3DSGml_setVarElement(Instance* inst, const char* name, int32_t index, doub
 // <inst>.<name> as a number.
 bool N3DSGml_getVar(Instance* inst, const char* name, double* out);
 void N3DSGml_setVar(Instance* inst, const char* name, double value);
+int32_t N3DSGml_varId(const char* name);
 
 // Top-left of view 0 in room coordinates (where the screen's 0,0 is).
 void N3DSGml_viewOrigin(float* x, float* y);
