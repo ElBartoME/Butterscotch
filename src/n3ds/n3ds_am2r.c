@@ -1077,6 +1077,22 @@ static void N3DSAm2r_applyWidth(void) {
         if (space > 80.5) {
             gFullSpace = space;
             N3DSGml_setVar(control, "widescreen_space", 80.0);
+            logInfo("AM2R: screen width 400: widescreen_space %.0f -> 80\n", space);
+        }
+        // The game centres its picture in the window with oControl.displayx = (window - picture) / 2, worked out
+        // from the width it had when it was made (426): a picture 400 wide in a 400 window sits at 0.
+        double dx = 0.0;
+        if (N3DSGml_getVar(control, "displayx", &dx) && dx != 0.0) {
+            static int logged = 0;
+            if (logged++ < 6) logInfo("AM2R: screen width 400: displayx %.1f -> 0\n", dx);
+            N3DSGml_setVar(control, "displayx", 0.0);
+        }
+        Runner* runner = gAm2r.runner;
+        if (runner != NULL && runner->usingAppSurface && runner->applicationWidth > 400 && runner->applicationWidth == 320 + (int32_t) gFullSpace &&
+            runner->renderer != NULL) {
+            runner->applicationWidth = 400;
+            runner->renderer->vtable->surfaceResize(runner->renderer, runner->applicationSurfaceId, 400, runner->applicationHeight);
+            logInfo("AM2R: screen width 400: application surface made 400 wide\n");
         }
     } else if (gFullSpace > 0.0 && space < gFullSpace - 0.5) {
         N3DSGml_setVar(control, "widescreen_space", gFullSpace);
