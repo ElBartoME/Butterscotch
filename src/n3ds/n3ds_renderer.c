@@ -2015,6 +2015,17 @@ static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageI
                 (unsigned long) pageIndex,
                 (unsigned long) evictionsForLoad
             );
+            {
+                static uint32_t sFailLogs = 0;
+                if (sFailLogs < 60u) {
+                    sFailLogs++;
+                    logInfo("N3DS: PAGE IMPORT FAILED page %lu (evicted %lu, resident %lu pages %lu KB, linear free %lu KB, frame %lu)\n",
+                        (unsigned long) pageIndex, (unsigned long) evictionsForLoad,
+                        (unsigned long) renderer->residentAtlasPageCount,
+                        (unsigned long) (renderer->residentAtlasVRAMBytes / 1024u),
+                        (unsigned long) (linearSpaceFree() / 1024u), (unsigned long) renderer->frameSequence);
+                }
+            }
             return false;
         }
         evictionsForLoad++;
@@ -4359,6 +4370,21 @@ static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, 
     N3DSDynamicCaptureTPAG* dynamicCapture = N3DSRenderer_getDynamicCaptureTPAG(renderer, tpagIndex);
     N3DSRenderer_traceTPAGUsage(renderer, N3DS_TRACE_KIND_SPRITE, tpagIndex);
     renderer->frameSpriteDrawCalls++;
+    if (renderer->tpagSprite != NULL && (uint32_t) tpagIndex < renderer->baseTPAGCount) {
+        // Diagnostics: how each pickup sprite frame gets drawn (once per frame image).
+        static uint8_t sSeen[4096];
+        int32_t sp = renderer->tpagSprite[tpagIndex];
+        if (sp >= 0 && (uint32_t) tpagIndex < sizeof(sSeen) * 8u && !(sSeen[tpagIndex >> 3] & (1u << (tpagIndex & 7)))) {
+            const char* nm = dw->sprt.sprites[sp].name;
+            if (nm != NULL && (strstr(nm, "Pickup") != NULL || strstr(nm, "XCrystal") != NULL)) {
+                sSeen[tpagIndex >> 3] |= (uint8_t) (1u << (tpagIndex & 7));
+                uint32_t fc = (uint32_t) tpagIndex < renderer->atlasItemCount ? renderer->atlasItemsV3[tpagIndex].fragmentCount : 0u;
+                logInfo("Pickup sprite %s tpag %ld: %ux%u target %d,%d, fragments %lu, direct %d\n", nm, (long) tpagIndex,
+                    (unsigned) tpag->sourceWidth, (unsigned) tpag->sourceHeight, (int) tpag->targetX, (int) tpag->targetY,
+                    (unsigned long) fc, (int) (renderer->directSpriteAssetCount > (uint32_t) sp));
+            }
+        }
+    }
     if (dynamicCapture != NULL) {
         float localX = ((float) tpag->targetX - originX) * xscale;
         float localY = ((float) tpag->targetY - originY) * yscale;
@@ -4389,7 +4415,16 @@ static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, 
             N3DSAtlasFragment* fragment = &renderer->atlasFragments[item->fragmentStart + fragIndex];
             C2D_Image image;
             Tex3DS_SubTexture subtex;
-            if (!N3DSRenderer_resolveFragmentImage(renderer, fragment, &image, &subtex)) continue;
+            if (!N3DSRenderer_resolveFragmentImage(renderer, fragment, &image, &subtex)) {
+                static uint32_t sSkipLogs = 0;
+                if (sSkipLogs < 60u) {
+                    sSkipLogs++;
+                    logInfo("N3DS: SPRITE FRAGMENT SKIPPED tpag %ld fragment %lu/%lu page %lu (frame %lu)\n", (long) tpagIndex,
+                        (unsigned long) fragIndex, (unsigned long) item->fragmentCount, (unsigned long) fragment->atlasId,
+                        (unsigned long) renderer->frameSequence);
+                }
+                continue;
+            }
             renderer->frameFragmentDraws++;
             float localX = ((float) tpag->targetX + (float) fragment->sourceX - originX) * xscale;
             float localY = ((float) tpag->targetY + (float) fragment->sourceY - originY) * yscale;
