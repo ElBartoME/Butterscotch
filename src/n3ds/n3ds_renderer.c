@@ -3897,6 +3897,17 @@ void N3DSRenderer_prewarmRoom(Renderer* base, Runner* runner) {
     N3DSRenderer_prewarmRoomBlobCache(renderer, runner);
 }
 
+static C3D_RenderTarget* N3DSRenderer_createScreenTarget(gfxScreen_t screen, gfx3dSide_t side) {
+    int height = screen == GFX_TOP ? GSP_SCREEN_HEIGHT_TOP : GSP_SCREEN_HEIGHT_BOTTOM;
+    C3D_RenderTarget* target = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, height, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+    if (target == NULL) return C2D_CreateScreenTarget(screen, side);
+    C3D_RenderTargetSetOutput(target, screen, side,
+        GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+        GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+        GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    return target;
+}
+
 static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     bool isNew3DS = false;
@@ -3905,10 +3916,12 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
         Matrix4f_identity(&base->gmlMatrices[mi]);
     }
     renderer->baseTPAGCount = dataWin != NULL ? dataWin->tpag.count : 0u;
-    renderer->topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
-    renderer->topTargetRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
+    // Like C2D_CreateScreenTarget, but with a 16-bit depth buffer instead of 24+8: the game only needs depth to order its
+    // 0.5 and 1.0 layers, and the three buffers save about 540 KB of VRAM for the game's surfaces.
+    renderer->topTarget = N3DSRenderer_createScreenTarget(GFX_TOP, GFX_LEFT);
+    renderer->topTargetRight = N3DSRenderer_createScreenTarget(GFX_TOP, GFX_RIGHT);
 #ifndef N3DS_DISABLE_BOTTOM_SCREEN
-    renderer->bottomTarget = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    renderer->bottomTarget = N3DSRenderer_createScreenTarget(GFX_BOTTOM, GFX_LEFT);
 #endif
     renderer->blendEnabled = true;
     renderer->blendEquation = bm_normal;
