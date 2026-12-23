@@ -1152,7 +1152,7 @@ int main(int argc, char** argv) {
         // The GPU starts on the views while the CPU builds the rest of the frame.
         {
             N3DS_ZONE(N3DS_ZONE_SUBMIT);
-            N3DSRenderer_submitEarly();
+            if (N3DSRenderer_getRenderTest() != 2) N3DSRenderer_submitEarly();
         }
         {
             N3DS_ZONE(N3DS_ZONE_POST);

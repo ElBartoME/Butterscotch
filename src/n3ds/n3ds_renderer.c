@@ -2343,12 +2343,13 @@ static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer) {
 #define N3DS_EARLY_STEP_DRAWS 128u
 #define N3DS_EARLY_MAX_SPLITS 6u
 static bool gEarlyInViews;
+static int gRenderTest; // 0 normal, 1 no area clip, 2 no early GPU, 3 no direct sprites, 4 no tile batching
 static uint32_t gEarlyDraws, gEarlyNextAt, gEarlySplits;
 static bool gFrameOpen;
 void N3DSRenderer_submitEarly(void);
 
 void N3DSRenderer_setEarlyInViews(bool on) {
-    gEarlyInViews = on;
+    gEarlyInViews = on && gRenderTest != 2;
 }
 
 static void N3DSRenderer_noteC2DDraws(N3DSRenderer* renderer, uint32_t drawCount) {
@@ -2892,6 +2893,7 @@ static bool N3DSRenderer_tryDrawDirectMappedSprite(Renderer* base, int32_t tpagI
     if (base == NULL) return false;
 
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (gRenderTest == 3 && renderer->tpagToSpriteIndex != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < renderer->base.dataWin->tpag.count && renderer->tpagToSpriteIndex[tpagIndex] >= 0) return false;
     C2D_Image* directImage = NULL;
     bool isBackgroundImage = false;
 
@@ -5702,6 +5704,16 @@ static uint32_t gDrawnNext = 0;
 static bool gInOwnClear = false;
 static bool gTrackDrawnAreas = true;
 
+int N3DSRenderer_getRenderTest(void) {
+    return gRenderTest;
+}
+
+void N3DSRenderer_cycleRenderTest(void) {
+    gRenderTest = (gRenderTest + 1) % 5;
+    gTrackDrawnAreas = gRenderTest != 1;
+    gScissorSurfaces = gRenderTest != 1;
+}
+
 static N3DSDrawnArea* N3DSHook_findDrawn(C3D_RenderTarget* target) {
     if (target == NULL) return NULL;
     for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
@@ -7152,6 +7164,7 @@ C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* base) {
 }
 
 static int32_t N3DSRenderer_tileBatchKey(Renderer* base, RoomTile* tile) {
+    if (gRenderTest == 4) return -1;
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     N3DSTileAtlasEntry* entry = N3DSRenderer_findTileEntry(renderer, tile);
     if (entry == NULL || entry->fragmentCount != 0 || entry->width == 0 || entry->height == 0) return -1;
