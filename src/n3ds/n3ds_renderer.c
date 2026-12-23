@@ -6029,6 +6029,26 @@ void N3DSRenderer_collectGarbage(Renderer* base, bool all) {
     }
 }
 
+// Frees the VRAM of textures waiting out their two frames (a room's surfaces freed at its end) now: the allocation
+// that needs the room is queued behind the GPU's reads of them, which is safe because VRAM is only ever written by
+// the GPU. Their render targets go after the frame. Returns true when it freed anything.
+static bool N3DSRenderer_releaseDeferredNow(N3DSRenderer* renderer) {
+    bool freed = false;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->deferredSurfaceFrees);) {
+        N3DSDeferredSurfaceFree* pending = &renderer->deferredSurfaceFrees[i];
+        if (pending->texture.data == NULL) {
+            i++;
+            continue;
+        }
+        C3D_TexDelete(&pending->texture);
+        memset(&pending->texture, 0, sizeof(pending->texture));
+        if (pending->target != NULL) arrput(renderer->orphanTargets, pending->target);
+        arrdelswap(renderer->deferredSurfaceFrees, i);
+        freed = true;
+    }
+    return freed;
+}
+
 static bool N3DSRenderer_takePooledSurface(N3DSRenderer* renderer, N3DSSurface* surface, uint16_t texW, uint16_t texH, GPU_TEXCOLOR fmt) {
     for (ptrdiff_t i = arrlen(renderer->surfacePool) - 1; i >= 0; i--) {
         N3DSDeferredSurfaceFree* entry = &renderer->surfacePool[i];
@@ -6104,6 +6124,21 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     bool ok = wide && N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
     GPU_TEXCOLOR fmt = wide && ok ? GPU_RGBA5551 : GPU_RGBA8;
     if (!ok) ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+    // Short of VRAM: the textures of the last room's surfaces are still waiting to be freed, and the 3D mode's
+    // right-eye copies hold a lot. Both go before this surface settles for 1-bit alpha (the game surface did, and
+    // the soft edges of sprites came out cut).
+    if (!ok && N3DSRenderer_releaseDeferredNow(renderer)) {
+        ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+        logInfo("VRAMDBG freed the waiting textures for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
+    }
+    if (!ok && width >= 400) {
+        for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+            if (&renderer->surfaces[i] != surface) N3DSStereo_releaseRight(renderer, &renderer->surfaces[i]);
+        }
+        N3DSRenderer_releaseDeferredNow(renderer);
+        ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+        logInfo("VRAMDBG dropped the right-eye copies for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
+    }
     while (!ok) {
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
         if (ok) {
