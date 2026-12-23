@@ -41,7 +41,7 @@ enum { CHEATS_PAGE_TELEPORT = CHEAT_COUNT, CHEATS_PAGE_ROWS };
 enum { TELE_AREA, TELE_ROOM, TELE_GO, TELE_PAGE_ROWS };
 #define N3DS_AM2R_AREAS 10
 #define N3DS_AM2R_MAX_AREA_ROOMS 64
-enum { DISPLAY_ROW_FRAMESKIP, DISPLAY_ROW_NATIVE, DISPLAY_ROW_FPS, DISPLAY_ROW_LIGHTING, DISPLAY_ROW_EXIT, DISPLAY_ROW_COUNT };
+enum { DISPLAY_ROW_FRAMESKIP, DISPLAY_ROW_NATIVE, DISPLAY_ROW_FPS, DISPLAY_ROW_LIGHTING, DISPLAY_ROW_WIDTH, DISPLAY_ROW_EXIT, DISPLAY_ROW_COUNT };
 // The Extras page wraps the game's own Extras page (EXTRAS_ROW_GAME) and holds Cheats.
 enum { EXTRAS_ROW_GAME, EXTRAS_ROW_CHEATS, EXTRAS_PAGE_ROWS };
 // Rows a page shows at once (the tip bar covers the rest of the screen); longer pages scroll.
@@ -281,6 +281,9 @@ static RValue hookDamagePlayerPush(MAYBE_UNUSED VMContext* ctx, RValue* args, in
 // layer's offset for each eye in the game's pixels at the slider's top.
 static int gStereoFar = 1000, gStereoMid = 50, gStereoShift = 5, gStereoSplit = 1, gSkipHiddenView = 1;
 static bool gStereoOn = true;
+static bool gWidth400 = false;
+static double gFullSpace = 0.0;
+static void N3DSAm2r_applyWidth(void);
 
 static void N3DSAm2r_applyStereo(void) {
     N3DSRenderer_stereoConfigure(gStereoOn, gStereoFar, gStereoMid, (float) gStereoShift);
@@ -301,6 +304,7 @@ static void N3DSAm2r_loadCheats(void) {
         if (strcmp(name, "native") == 0) N3DSAm2rNative_setEnabled(value != 0);
         if (strcmp(name, "fps") == 0) N3DS_setFpsCounter(value != 0);
         if (strcmp(name, "lighting") == 0) N3DSAm2rNative_setLighting(value != 0);
+        if (strcmp(name, "width400") == 0) gWidth400 = value != 0;
         if (strcmp(name, "stereo") == 0) gStereoOn = value != 0;
         if (strcmp(name, "stereo_far") == 0) gStereoFar = value;
         if (strcmp(name, "stereo_mid") == 0) gStereoMid = value;
@@ -323,6 +327,7 @@ static void N3DSAm2r_saveCheats(void) {
     fprintf(f, "native=%d\n", N3DSAm2rNative_enabled() ? 1 : 0);
     fprintf(f, "fps=%d\n", N3DS_getFpsCounter() ? 1 : 0);
     fprintf(f, "lighting=%d\n", N3DSAm2rNative_lighting() ? 1 : 0);
+    fprintf(f, "width400=%d\n", gWidth400 ? 1 : 0);
     fprintf(f, "stereo=%d\n", N3DSRenderer_stereoEnabled() ? 1 : 0);
     fprintf(f, "stereo_far=%d\n", gStereoFar);
     fprintf(f, "stereo_mid=%d\n", gStereoMid);
@@ -530,10 +535,13 @@ static void N3DSAm2r_refreshPage(void) {
         if (fps != NULL) N3DSGml_setVarString(fps, "optext", N3DS_getFpsCounter() ? "ON" : "OFF");
         Instance* lighting = N3DSAm2r_pageRow(DISPLAY_ROW_LIGHTING);
         if (lighting != NULL) N3DSGml_setVarString(lighting, "optext", N3DSAm2rNative_lighting() ? "ON" : "OFF");
+        Instance* width = N3DSAm2r_pageRow(DISPLAY_ROW_WIDTH);
+        if (width != NULL) N3DSGml_setVarString(width, "optext", gWidth400 ? "400" : "426");
         const char* tip = selected == DISPLAY_ROW_FRAMESKIP ? "A steady 30 fps at full game speed (draws every other frame)"
             : selected == DISPLAY_ROW_NATIVE ? (N3DSAm2rNative_available() == 0 ? "Not available for this version of the game"
                 : "Busy game scripts run as built-in code: faster, same behaviour")
             : selected == DISPLAY_ROW_FPS ? "A small frame rate counter in the bottom-left corner"
+            : selected == DISPLAY_ROW_WIDTH ? "400 fits the top screen 1:1 (sharper, 13 pixels less on each side). Applies from the next room"
             : selected == DISPLAY_ROW_LIGHTING ? "The dark rooms' light effect. OFF draws them fully lit, which is also faster"
             : "Back to the options";
         N3DSGml_setGlobalString("tiptext", tip);
@@ -571,11 +579,11 @@ static void N3DSAm2r_openPage(N3DSAm2rPage page, int32_t selected) {
     int count = N3DSAm2r_pageRowCount(page);
     for (int i = 0; i < count; i++) {
         bool lrRow = page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP || i == DISPLAY_ROW_NATIVE ||
-            i == DISPLAY_ROW_FPS || i == DISPLAY_ROW_LIGHTING) : page == PAGE_EXTRAS ? false : page == PAGE_TELEPORT ? i <= TELE_ROOM : i < CHEAT_COUNT;
+            i == DISPLAY_ROW_FPS || i == DISPLAY_ROW_LIGHTING || i == DISPLAY_ROW_WIDTH) : page == PAGE_EXTRAS ? false : page == PAGE_TELEPORT ? i <= TELE_ROOM : i < CHEAT_COUNT;
         const char* label = i == count - 1 ? "Exit"
             : page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP ? "Frameskip"
                 : i == DISPLAY_ROW_NATIVE ? "Fast scripts" : i == DISPLAY_ROW_FPS ? "FPS counter"
-                : "Lighting")
+                : i == DISPLAY_ROW_WIDTH ? "Screen width" : "Lighting")
             : page == PAGE_EXTRAS ? (i == EXTRAS_ROW_GAME ? "Game extras" : "Cheats")
             : page == PAGE_TELEPORT ? (i == TELE_AREA ? "Area" : i == TELE_ROOM ? "Room" : "Go")
             : i == CHEATS_PAGE_TELEPORT ? "Teleport" : kCheatLabels[i];
@@ -867,6 +875,10 @@ static void N3DSAm2r_updatePage(void) {
     } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_LIGHTING && (menu1 || left || right)) {
         N3DSAm2rNative_setLighting(!N3DSAm2rNative_lighting());
         N3DSAm2r_sfx(gAm2r.sndMenuSel);
+    } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_WIDTH && (menu1 || left || right)) {
+        gWidth400 = !gWidth400;
+        N3DSAm2r_applyWidth();
+        N3DSAm2r_sfx(gAm2r.sndMenuSel);
     } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_FPS && (menu1 || left || right)) {
         N3DS_setFpsCounter(!N3DS_getFpsCounter());
         N3DSAm2r_sfx(gAm2r.sndMenuSel);
@@ -1054,8 +1066,26 @@ static void N3DSAm2r_dropWaterFilter(void) {
     N3DSGml_destroy(filter);
 }
 
+// Screen width 400: the game's widescreen picture is 320 + widescreen_space wide (426 with the 106 it sets itself); with
+// 80 it is the top screen's own 400, drawn 1:1 instead of squeezed, at the cost of 13 pixels of view on each side.
+static void N3DSAm2r_applyWidth(void) {
+    if (!gAm2r.active) return;
+    Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
+    double space = 0.0;
+    if (control == NULL || !N3DSGml_getVar(control, "widescreen_space", &space) || space <= 0.0) return;
+    if (gWidth400) {
+        if (space > 80.5) {
+            gFullSpace = space;
+            N3DSGml_setVar(control, "widescreen_space", 80.0);
+        }
+    } else if (gFullSpace > 0.0 && space < gFullSpace - 0.5) {
+        N3DSGml_setVar(control, "widescreen_space", gFullSpace);
+    }
+}
+
 int32_t N3DSAm2r_gameWidth(void) {
     if (!gAm2r.active) return 0;
+    N3DSAm2r_applyWidth();
     Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
     double widescreen = 0.0, space = 0.0;
     if (control == NULL || !N3DSGml_getVar(control, "widescreen", &widescreen) || widescreen < 0.5) return 0;
@@ -1168,6 +1198,7 @@ void N3DSAm2r_update(void) {
     if (!gAm2r.active) return;
     N3DSAm2r_stopStraySpinLoops();
     N3DSAm2r_skipPauseFades();
+    N3DSAm2r_applyWidth();
     N3DSAm2r_checkWidescreenSurface();
     N3DSAm2r_checkCoveredBackgrounds();
     if (!N3DSAm2rNative_rippleReady()) N3DSAm2r_dropWaterFilter();
