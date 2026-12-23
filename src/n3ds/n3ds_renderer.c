@@ -6217,6 +6217,18 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     }
     if (ok && (fmt != GPU_RGBA8 || backedW < fullW || backedH < fullH)) {
+        {
+            uint32_t liveBytes = 0;
+            for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+                N3DSSurface* o = &renderer->surfaces[i];
+                if (!o->exists || o->texture.data == NULL || o == surface) continue;
+                liveBytes += o->texture.size;
+                logInfo("VRAMDBG live surface %d: %dx%d tex %ux%u fmt %d, %lu KB%s\n", (int) i, (int) o->width, (int) o->height,
+                    (unsigned) o->texture.width, (unsigned) o->texture.height, (int) o->texture.fmt, (unsigned long) (o->texture.size / 1024u), o->inVRAM ? " VRAM" : "");
+            }
+            logInfo("VRAMDBG surface %dx%d fell to 5551: VRAM free %lu KB, live surfaces %lu KB, tile chunks %lu KB, pool %d\n", (int) width, (int) height,
+                (unsigned long) (vramSpaceFree() / 1024u), (unsigned long) (liveBytes / 1024u), (unsigned long) (renderer->tileLayerChunkVRAMBytes / 1024u), (int) arrlen(renderer->surfacePool));
+        }
         logWarn("N3DS: surface %dx%d stores %dx%d at %s (VRAM)%s\n", (int) width, (int) height, (int) backedW, (int) backedH,
             fmt == GPU_RGBA8 ? "RGBA8" : "RGBA5551", scaleOnShrink && (backedW < fullW || backedH < fullH) ? ", scaled to the whole surface" : "");
     }
