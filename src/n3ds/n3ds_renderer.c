@@ -6097,8 +6097,13 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     // only part of the screen once VRAM was short (rm_a3b08, rm_a6b10 on hardware, where the banks split VRAM).
     int32_t fullW = backedW, fullH = backedH;
     bool scaleOnShrink = width <= 1024 && height <= 1024;
-    bool ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-    GPU_TEXCOLOR fmt = GPU_RGBA8;
+    // The room-transition snapshot (618x256 -> a 1024x256 texture, 1 MB at RGBA8) stays alive for the whole next room
+    // and left too little VRAM for the 426x240 game surface, which then dropped to 1-bit alpha and lost the soft edges
+    // of sprites (the cut-off life orb in rm_a0h06). The snapshot is opaque, so it goes in 16 bits from the start.
+    bool wide = width > 512 && width <= 1024 && height <= 512;
+    bool ok = wide && N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
+    GPU_TEXCOLOR fmt = wide && ok ? GPU_RGBA5551 : GPU_RGBA8;
+    if (!ok) ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     while (!ok) {
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
         if (ok) {
@@ -6112,7 +6117,7 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         if (backedH > texH) backedH = texH;
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     }
-    if (ok && (fmt != GPU_RGBA8 || backedW < fullW || backedH < fullH)) {
+    if (ok && ((fmt != GPU_RGBA8 && !wide) || backedW < fullW || backedH < fullH)) {
         logWarn("N3DS: surface %dx%d stores %dx%d at %s (VRAM)%s\n", (int) width, (int) height, (int) backedW, (int) backedH,
             fmt == GPU_RGBA8 ? "RGBA8" : "RGBA5551", scaleOnShrink && (backedW < fullW || backedH < fullH) ? ", scaled to the whole surface" : "");
     }
