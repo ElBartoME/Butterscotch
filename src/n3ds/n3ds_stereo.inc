@@ -420,13 +420,17 @@ static void N3DSStereo_invalidateSurface(Renderer* base, int32_t surfaceID) {
 
 // Gives a surface its right-eye texture if it has none (from the surface pool first: freed textures of that size wait
 // there and hold VRAM).
-static bool N3DSStereo_allocTexture(N3DSRenderer* renderer, N3DSSurface* tmp, uint16_t w, uint16_t h, GPU_TEXCOLOR fmt) {
+static bool N3DSStereo_allocTextureMargin(N3DSRenderer* renderer, N3DSSurface* tmp, uint16_t w, uint16_t h, GPU_TEXCOLOR fmt, uint32_t margin) {
     if (N3DSRenderer_takePooledSurface(renderer, tmp, w, h, fmt)) return true;
     uint32_t size = (uint32_t) w * (uint32_t) h * (fmt == GPU_RGBA8 ? 4u : 2u);
-    if (vramSpaceFree() < size + N3DS_STEREO_VRAM_MARGIN && arrlen(renderer->surfacePool) > 0) {
+    if (vramSpaceFree() < size + margin && arrlen(renderer->surfacePool) > 0) {
         N3DSRenderer_drainSurfacePool(renderer);
     }
-    return vramSpaceFree() >= size + N3DS_STEREO_VRAM_MARGIN && N3DSRenderer_allocSurfaceTarget(renderer, tmp, w, h, fmt);
+    return vramSpaceFree() >= size + margin && N3DSRenderer_allocSurfaceTarget(renderer, tmp, w, h, fmt);
+}
+
+static bool N3DSStereo_allocTexture(N3DSRenderer* renderer, N3DSSurface* tmp, uint16_t w, uint16_t h, GPU_TEXCOLOR fmt) {
+    return N3DSStereo_allocTextureMargin(renderer, tmp, w, h, fmt, N3DS_STEREO_VRAM_MARGIN);
 }
 
 // lowColour: a 16-bit copy will do when a 32-bit one doesn't fit (a right-eye copy, not a layer that needs its alpha).
@@ -436,7 +440,10 @@ static bool N3DSStereo_allocRightEx(N3DSRenderer* renderer, N3DSSurface* surface
     memset(&tmp, 0, sizeof(tmp));
     uint16_t w = surface->texture.width, h = surface->texture.height;
     GPU_TEXCOLOR fmt = surface->texture.fmt;
+    // Both eyes must look the same: a 32-bit surface gets a 32-bit copy even when that leaves little VRAM (a 16-bit
+    // copy shows steps in gradients), before a 16-bit one is tried.
     if (!N3DSStereo_allocTexture(renderer, &tmp, w, h, fmt) &&
+        !(fmt == GPU_RGBA8 && lowColour && N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u)) &&
         !(lowColour && fmt == GPU_RGBA8 && N3DSStereo_allocTexture(renderer, &tmp, w, h, GPU_RGBA5551))) {
         gStereo.flatSurfaces++;
         if (gStereo.loggedFailures++ < 8u) {
