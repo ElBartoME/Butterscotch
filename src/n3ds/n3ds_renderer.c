@@ -589,15 +589,6 @@ static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
 // citro2d hooks (see "citro2d hooks" below).
 static bool gInOwnClear;
 static C3D_RenderTarget* gHookTarget;
-// Orb diagnostics: the screen box of the pickup sprite just drawn, and what is drawn over it later in the frame.
-static bool gPickupDraw;
-static bool gOrbValid;
-static float gOrb[4];
-static const char* gOrbKind = "";
-static const void* gOrbTex;
-static int gOrbTexW, gOrbTexH;
-static uint32_t gOrbLogs;
-static uint64_t gOrbSeen[64];
 static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent, bool black);
 static void N3DSHook_forgetTarget(C3D_RenderTarget* target);
 static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int32_t usedH);
@@ -2024,17 +2015,6 @@ static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageI
                 (unsigned long) pageIndex,
                 (unsigned long) evictionsForLoad
             );
-            {
-                static uint32_t sFailLogs = 0;
-                if (sFailLogs < 60u) {
-                    sFailLogs++;
-                    logInfo("N3DS: PAGE IMPORT FAILED page %lu (evicted %lu, resident %lu pages %lu KB, linear free %lu KB, frame %lu)\n",
-                        (unsigned long) pageIndex, (unsigned long) evictionsForLoad,
-                        (unsigned long) renderer->residentAtlasPageCount,
-                        (unsigned long) (renderer->residentAtlasVRAMBytes / 1024u),
-                        (unsigned long) (linearSpaceFree() / 1024u), (unsigned long) renderer->frameSequence);
-                }
-            }
             return false;
         }
         evictionsForLoad++;
@@ -2352,13 +2332,12 @@ static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer) {
 #define N3DS_EARLY_STEP_DRAWS 128u
 #define N3DS_EARLY_MAX_SPLITS 6u
 static bool gEarlyInViews;
-static int gRenderTest; // 0 normal, 1 no area clip, 2 no early GPU, 3 no direct sprites, 4 no tile batching
 static uint32_t gEarlyDraws, gEarlyNextAt, gEarlySplits;
 static bool gFrameOpen;
 void N3DSRenderer_submitEarly(void);
 
 void N3DSRenderer_setEarlyInViews(bool on) {
-    gEarlyInViews = on && gRenderTest != 2;
+    gEarlyInViews = on;
 }
 
 static void N3DSRenderer_noteC2DDraws(N3DSRenderer* renderer, uint32_t drawCount) {
@@ -2902,7 +2881,6 @@ static bool N3DSRenderer_tryDrawDirectMappedSprite(Renderer* base, int32_t tpagI
     if (base == NULL) return false;
 
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    if (gRenderTest == 3 && renderer->tpagToSpriteIndex != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < renderer->base.dataWin->tpag.count && renderer->tpagToSpriteIndex[tpagIndex] >= 0) return false;
     C2D_Image* directImage = NULL;
     bool isBackgroundImage = false;
 
@@ -4362,7 +4340,7 @@ static inline void N3DSRenderer_readAhead(N3DSRenderer* renderer, int32_t tpagIn
     }
 }
 
-static void N3DSRenderer_drawSpriteImpl(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
+static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
     N3DS_ZONE(N3DS_ZONE_SPRITE);
     N3DSRenderer_readAhead((N3DSRenderer*) base, tpagIndex);
     if (!Renderer_isFiniteFloat(x) || !Renderer_isFiniteFloat(y) ||
@@ -4381,21 +4359,6 @@ static void N3DSRenderer_drawSpriteImpl(Renderer* base, int32_t tpagIndex, float
     N3DSDynamicCaptureTPAG* dynamicCapture = N3DSRenderer_getDynamicCaptureTPAG(renderer, tpagIndex);
     N3DSRenderer_traceTPAGUsage(renderer, N3DS_TRACE_KIND_SPRITE, tpagIndex);
     renderer->frameSpriteDrawCalls++;
-    if (renderer->tpagSprite != NULL && (uint32_t) tpagIndex < renderer->baseTPAGCount) {
-        // Diagnostics: how each pickup sprite frame gets drawn (once per frame image).
-        static uint8_t sSeen[4096];
-        int32_t sp = renderer->tpagSprite[tpagIndex];
-        if (sp >= 0 && (uint32_t) tpagIndex < sizeof(sSeen) * 8u && !(sSeen[tpagIndex >> 3] & (1u << (tpagIndex & 7)))) {
-            const char* nm = dw->sprt.sprites[sp].name;
-            if (nm != NULL && (strstr(nm, "Pickup") != NULL || strstr(nm, "XCrystal") != NULL)) {
-                sSeen[tpagIndex >> 3] |= (uint8_t) (1u << (tpagIndex & 7));
-                uint32_t fc = (uint32_t) tpagIndex < renderer->atlasItemCount ? renderer->atlasItemsV3[tpagIndex].fragmentCount : 0u;
-                logInfo("Pickup sprite %s tpag %ld: %ux%u target %d,%d, fragments %lu, direct %d\n", nm, (long) tpagIndex,
-                    (unsigned) tpag->sourceWidth, (unsigned) tpag->sourceHeight, (int) tpag->targetX, (int) tpag->targetY,
-                    (unsigned long) fc, (int) (renderer->directSpriteAssetCount > (uint32_t) sp));
-            }
-        }
-    }
     if (dynamicCapture != NULL) {
         float localX = ((float) tpag->targetX - originX) * xscale;
         float localY = ((float) tpag->targetY - originY) * yscale;
@@ -4426,16 +4389,7 @@ static void N3DSRenderer_drawSpriteImpl(Renderer* base, int32_t tpagIndex, float
             N3DSAtlasFragment* fragment = &renderer->atlasFragments[item->fragmentStart + fragIndex];
             C2D_Image image;
             Tex3DS_SubTexture subtex;
-            if (!N3DSRenderer_resolveFragmentImage(renderer, fragment, &image, &subtex)) {
-                static uint32_t sSkipLogs = 0;
-                if (sSkipLogs < 60u) {
-                    sSkipLogs++;
-                    logInfo("N3DS: SPRITE FRAGMENT SKIPPED tpag %ld fragment %lu/%lu page %lu (frame %lu)\n", (long) tpagIndex,
-                        (unsigned long) fragIndex, (unsigned long) item->fragmentCount, (unsigned long) fragment->atlasId,
-                        (unsigned long) renderer->frameSequence);
-                }
-                continue;
-            }
+            if (!N3DSRenderer_resolveFragmentImage(renderer, fragment, &image, &subtex)) continue;
             renderer->frameFragmentDraws++;
             float localX = ((float) tpag->targetX + (float) fragment->sourceX - originX) * xscale;
             float localY = ((float) tpag->targetY + (float) fragment->sourceY - originY) * yscale;
@@ -4479,27 +4433,6 @@ static void N3DSRenderer_drawSpriteImpl(Renderer* base, int32_t tpagIndex, float
         color,
         alpha
     );
-}
-
-static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
-    N3DSRenderer* renderer = (N3DSRenderer*) base;
-    bool pickup = false;
-    if (renderer->tpagSprite != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < renderer->baseTPAGCount) {
-        static int8_t* sCache = NULL;
-        DataWin* dw = base->dataWin;
-        int32_t sp = renderer->tpagSprite[tpagIndex];
-        if (sp >= 0 && (uint32_t) sp < dw->sprt.count) {
-            if (sCache == NULL) sCache = safeCalloc(dw->sprt.count, 1);
-            if (sCache[sp] == 0) {
-                const char* nm = dw->sprt.sprites[sp].name;
-                sCache[sp] = (nm != NULL && strstr(nm, "Pickup") != NULL) ? 1 : 2;
-            }
-            pickup = sCache[sp] == 1;
-        }
-    }
-    gPickupDraw = pickup;
-    N3DSRenderer_drawSpriteImpl(base, tpagIndex, x, y, originX, originY, xscale, yscale, angleDeg, color, alpha);
-    gPickupDraw = false;
 }
 
 static void N3DSRenderer_drawSpritePart(Renderer* base, int32_t tpagIndex, int32_t srcOffX, int32_t srcOffY, int32_t srcW, int32_t srcH, float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha) {
@@ -5734,16 +5667,6 @@ static uint32_t gDrawnNext = 0;
 static bool gInOwnClear = false;
 static bool gTrackDrawnAreas = true;
 
-int N3DSRenderer_getRenderTest(void) {
-    return gRenderTest;
-}
-
-void N3DSRenderer_cycleRenderTest(void) {
-    gRenderTest = (gRenderTest + 1) % 5;
-    gTrackDrawnAreas = gRenderTest != 1;
-    gScissorSurfaces = gRenderTest != 1;
-}
-
 static N3DSDrawnArea* N3DSHook_findDrawn(C3D_RenderTarget* target) {
     if (target == NULL) return NULL;
     for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
@@ -5787,22 +5710,6 @@ static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent, b
 // A draw into the current target covering this box (in its pixels); unknown: no box anymore.
 static void N3DSHook_drew(bool known, float x0, float y0, float x1, float y1) {
     if (gInOwnClear || gHookTarget == NULL || gHookTarget->linked) return;
-    if (known) {
-        if (gPickupDraw && strcmp(gOrbKind, "image") == 0) {
-            gOrbValid = true;
-            gOrb[0] = x0; gOrb[1] = y0; gOrb[2] = x1; gOrb[3] = y1;
-        } else if (gOrbValid && gOrbLogs < 80u && x0 < gOrb[2] && x1 > gOrb[0] && y0 < gOrb[3] && y1 > gOrb[1]) {
-            bool covers = x0 <= gOrb[0] && x1 >= gOrb[2] && y0 <= gOrb[1] && y1 >= gOrb[3];
-            uint64_t key = ((uint64_t) (uintptr_t) gOrbTex << 8) ^ ((uint64_t) (uint32_t) gOrbTexW << 40) ^ ((uint64_t) (uint32_t) gOrbTexH << 52) ^ (uint64_t) (uintptr_t) gOrbKind ^ (covers ? 0x5555u : 0u);
-            uint32_t slot = (uint32_t) ((key * 11400714819323198485ull) >> 58);
-            if (gOrbSeen[slot] != key) {
-                gOrbSeen[slot] = key;
-                gOrbLogs++;
-                logInfo("ORB overlap (%s) %s tex %p %dx%d box %.1f,%.1f-%.1f,%.1f over orb %.1f,%.1f-%.1f,%.1f\n", covers ? "covers" : "partial",
-                    gOrbKind, gOrbTex, gOrbTexW, gOrbTexH, x0, y0, x1, y1, gOrb[0], gOrb[1], gOrb[2], gOrb[3]);
-            }
-        }
-    }
     N3DSDrawnArea* area = N3DSHook_findDrawn(gHookTarget);
     if (area == NULL) return;
     if (!known) {
@@ -5948,12 +5855,7 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onImage(img, params);
 #endif
-    gOrbKind = "image";
-    gOrbTex = img.tex != NULL ? (const void*) img.tex->data : NULL;
-    gOrbTexW = img.subtex != NULL ? (int) img.subtex->width : 0;
-    gOrbTexH = img.subtex != NULL ? (int) img.subtex->height : 0;
     N3DSHook_drewImage(params);
-    gOrbKind = "";
     if (gPendingClearTarget != NULL) {
         N3DSRenderer* renderer = gHookRenderer;
         bool covers = false;
@@ -5986,9 +5888,7 @@ bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 c
 #endif
     {
         float x0 = w < 0.0f ? x + w : x, y0 = h < 0.0f ? y + h : y;
-        gOrbKind = "rect"; gOrbTex = NULL; gOrbTexW = (int) w; gOrbTexH = (int) h;
         N3DSHook_drew(true, x0, y0, x0 + fabsf(w), y0 + fabsf(h));
-        gOrbKind = "";
     }
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
@@ -5998,9 +5898,7 @@ bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onTriangle(x0, y0, x1, y1, x2, y2);
 #endif
-    gOrbKind = "triangle"; gOrbTex = NULL; gOrbTexW = gOrbTexH = 0;
     N3DSHook_drew(true, fminf(x0, fminf(x1, x2)), fminf(y0, fminf(y1, y2)), fmaxf(x0, fmaxf(x1, x2)), fmaxf(y0, fmaxf(y1, y2)));
-    gOrbKind = "";
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
 }
@@ -6014,9 +5912,7 @@ bool __wrap_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 c
 
 bool __wrap_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
     float ex0 = w < 0.0f ? x + w : x, ey0 = h < 0.0f ? y + h : y;
-    gOrbKind = "ellipse"; gOrbTex = NULL; gOrbTexW = gOrbTexH = 0;
     N3DSHook_drew(true, ex0, ey0, ex0 + fabsf(w), ey0 + fabsf(h));
-    gOrbKind = "";
     N3DSHook_drawPendingClear();
     return __real_C2D_DrawEllipse(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
@@ -6133,26 +6029,6 @@ void N3DSRenderer_collectGarbage(Renderer* base, bool all) {
     }
 }
 
-// Frees the VRAM of textures waiting out their two frames (a room's surfaces freed at its end) now: the allocation
-// that needs the room is queued behind the GPU's reads of them, which is safe because VRAM is only ever written by
-// the GPU. Their render targets go after the frame. Returns true when it freed anything.
-static bool N3DSRenderer_releaseDeferredNow(N3DSRenderer* renderer) {
-    bool freed = false;
-    for (ptrdiff_t i = 0; i < arrlen(renderer->deferredSurfaceFrees);) {
-        N3DSDeferredSurfaceFree* pending = &renderer->deferredSurfaceFrees[i];
-        if (pending->texture.data == NULL) {
-            i++;
-            continue;
-        }
-        C3D_TexDelete(&pending->texture);
-        memset(&pending->texture, 0, sizeof(pending->texture));
-        if (pending->target != NULL) arrput(renderer->orphanTargets, pending->target);
-        arrdelswap(renderer->deferredSurfaceFrees, i);
-        freed = true;
-    }
-    return freed;
-}
-
 static bool N3DSRenderer_takePooledSurface(N3DSRenderer* renderer, N3DSSurface* surface, uint16_t texW, uint16_t texH, GPU_TEXCOLOR fmt) {
     for (ptrdiff_t i = arrlen(renderer->surfacePool) - 1; i >= 0; i--) {
         N3DSDeferredSurfaceFree* entry = &renderer->surfacePool[i];
@@ -6221,28 +6097,8 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     // only part of the screen once VRAM was short (rm_a3b08, rm_a6b10 on hardware, where the banks split VRAM).
     int32_t fullW = backedW, fullH = backedH;
     bool scaleOnShrink = width <= 1024 && height <= 1024;
-    // The room-transition snapshot (618x256 -> a 1024x256 texture, 1 MB at RGBA8) stays alive for the whole next room
-    // and left too little VRAM for the 426x240 game surface, which then dropped to 1-bit alpha and lost the soft edges
-    // of sprites (the cut-off life orb in rm_a0h06). The snapshot is opaque, so it goes in 16 bits from the start.
-    bool wide = width > 512 && width <= 1024 && height <= 512;
-    bool ok = wide && N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
-    GPU_TEXCOLOR fmt = wide && ok ? GPU_RGBA5551 : GPU_RGBA8;
-    if (!ok) ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-    // Short of VRAM: the textures of the last room's surfaces are still waiting to be freed, and the 3D mode's
-    // right-eye copies hold a lot. Both go before this surface settles for 1-bit alpha (the game surface did, and
-    // the soft edges of sprites came out cut).
-    if (!ok && N3DSRenderer_releaseDeferredNow(renderer)) {
-        ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-        logInfo("VRAMDBG freed the waiting textures for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
-    }
-    if (!ok && width >= 400) {
-        for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
-            if (&renderer->surfaces[i] != surface) N3DSStereo_releaseRight(renderer, &renderer->surfaces[i]);
-        }
-        N3DSRenderer_releaseDeferredNow(renderer);
-        ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-        logInfo("VRAMDBG dropped the right-eye copies for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
-    }
+    bool ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+    GPU_TEXCOLOR fmt = GPU_RGBA8;
     while (!ok) {
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
         if (ok) {
@@ -6256,19 +6112,7 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         if (backedH > texH) backedH = texH;
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     }
-    if (ok && ((fmt != GPU_RGBA8 && !wide) || backedW < fullW || backedH < fullH)) {
-        {
-            uint32_t liveBytes = 0;
-            for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
-                N3DSSurface* o = &renderer->surfaces[i];
-                if (!o->exists || o->texture.data == NULL || o == surface) continue;
-                liveBytes += o->texture.size;
-                logInfo("VRAMDBG live surface %d: %dx%d tex %ux%u fmt %d, %lu KB%s\n", (int) i, (int) o->width, (int) o->height,
-                    (unsigned) o->texture.width, (unsigned) o->texture.height, (int) o->texture.fmt, (unsigned long) (o->texture.size / 1024u), o->inVRAM ? " VRAM" : "");
-            }
-            logInfo("VRAMDBG surface %dx%d fell to 5551: VRAM free %lu KB, live surfaces %lu KB, tile chunks %lu KB, pool %d\n", (int) width, (int) height,
-                (unsigned long) (vramSpaceFree() / 1024u), (unsigned long) (liveBytes / 1024u), (unsigned long) (renderer->tileLayerChunkVRAMBytes / 1024u), (int) arrlen(renderer->surfacePool));
-        }
+    if (ok && (fmt != GPU_RGBA8 || backedW < fullW || backedH < fullH)) {
         logWarn("N3DS: surface %dx%d stores %dx%d at %s (VRAM)%s\n", (int) width, (int) height, (int) backedW, (int) backedH,
             fmt == GPU_RGBA8 ? "RGBA8" : "RGBA5551", scaleOnShrink && (backedW < fullW || backedH < fullH) ? ", scaled to the whole surface" : "");
     }
@@ -7273,7 +7117,6 @@ C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* base) {
 }
 
 static int32_t N3DSRenderer_tileBatchKey(Renderer* base, RoomTile* tile) {
-    if (gRenderTest == 4) return -1;
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     N3DSTileAtlasEntry* entry = N3DSRenderer_findTileEntry(renderer, tile);
     if (entry == NULL || entry->fragmentCount != 0 || entry->width == 0 || entry->height == 0) return -1;
@@ -7555,7 +7398,6 @@ void N3DSRenderer_beforeGxCommand(void) {
 }
 
 void N3DSRenderer_frameEnd(void) {
-    gOrbValid = false;
     N3DSRenderer_frameGate();
     N3DSHook_drawPendingClear();
     if (gEarlyStarted) {

@@ -54,8 +54,6 @@ void N3DSRenderer_frameEnd(void);
 // Starts the GPU on the frame so far (it otherwise starts at the frame's end), so it draws while the CPU goes on.
 void N3DSRenderer_submitEarly(void);
 void N3DSRenderer_setEarlyInViews(bool on);
-int N3DSRenderer_getRenderTest(void);
-void N3DSRenderer_cycleRenderTest(void);
 double N3DSRenderer_frameSpanMs(void);
 uint32_t N3DSRenderer_tickDelta(void);
 // Before a citro3d call that adds a GX command of its own mid-frame (C3D_RenderTargetClear, C2D_TargetClear).
