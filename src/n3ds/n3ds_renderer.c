@@ -354,6 +354,7 @@ typedef struct {
     // For its right-eye copy: the frame the right eye's playback last read it, and how many frames in a row it has
     // been drawn into.
     uint32_t rightReadFrame;
+    uint32_t rightReadReal; // the last frame the right eye really read it (0: never; rightReadFrame also counts creation)
     uint32_t writeStreak;
     uint32_t lastWriteFrame;
 } N3DSSurface;

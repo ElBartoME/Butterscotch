@@ -1081,17 +1081,20 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
         // left eye's drawing; the playback draws over them).
         bool got = N3DSStereo_allocRight(renderer, surface);
         if (!got) {
-            // Out of VRAM: copies held by surfaces that were drawn into this frame but don't differ between the eyes
-            // (the room restore's frames gave them one before it was known which surfaces matter) are taken back.
-            bool stole = false;
-            for (size_t j = 0; j < surfaceCount; j++) {
-                N3DSSurface* other = N3DSRenderer_getSurface(renderer, (int32_t) j);
-                if (other == NULL || j == i || !written[j] || gStereo.eyeDependent[j] || other->rightTarget == NULL) continue;
-                other->stereoIndependent = true;
-                N3DSStereo_releaseRight(renderer, other);
-                stole = true;
-            }
-            if (stole) {
+            // Out of VRAM: a copy the right eye read longer ago than this surface's (or never: a fresh surface that
+            // got one before it was known which surfaces matter) goes to this surface; the loser is flat for a frame
+            // at most, the next frames settle it (the first frame after unpausing needs more copies than fit).
+            for (int tries = 0; tries < 3 && !got; tries++) {
+                N3DSSurface* victim = NULL;
+                for (size_t j = 0; j < surfaceCount; j++) {
+                    N3DSSurface* other = N3DSRenderer_getSurface(renderer, (int32_t) j);
+                    if (other == NULL || j == i || other->rightTarget == NULL || needRight[j]) continue;
+                    if (other->rightReadReal >= surface->rightReadReal) continue;
+                    if (victim == NULL || other->rightReadReal < victim->rightReadReal) victim = other;
+                }
+                if (victim == NULL) break;
+                victim->stereoIndependent = true;
+                N3DSStereo_releaseRight(renderer, victim);
                 N3DSRenderer_releaseDeferredNow(renderer);
                 got = N3DSStereo_allocRight(renderer, surface);
             }
@@ -1233,7 +1236,7 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
         if (draws) {
             gStereo.replayedCalls++;
             N3DSSurface* source = sampled >= 0 ? N3DSRenderer_getSurface(renderer, sampled) : NULL;
-            if (source != NULL) source->rightReadFrame = renderer->frameSequence;
+            if (source != NULL) { source->rightReadFrame = renderer->frameSequence; source->rightReadReal = renderer->frameSequence; }
         }
 #ifdef N3DS_FRAME_PROFILER
         gN3DSFillLabel = header->fillLabel;
