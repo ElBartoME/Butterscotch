@@ -38,7 +38,7 @@
 #define N3DS_STEREO_CALL_DRAW 1u
 #define N3DS_STEREO_CALL_CLEAR 2u
 #define N3DS_STEREO_CALL_COPY 4u
-#define N3DS_STEREO_VRAM_MARGIN (192u * 1024u) // VRAM left for the game's own surfaces after a right-eye copy
+#define N3DS_STEREO_VRAM_MARGIN (512u * 1024u) // VRAM left for the game's own surfaces after a right-eye copy
 #define N3DS_STEREO_IDLE_RELEASE_FRAMES 1u
 
 typedef struct {
