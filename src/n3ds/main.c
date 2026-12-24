@@ -1053,6 +1053,9 @@ int main(int argc, char** argv) {
 
         bool roomChanged = runner->currentRoom != lastRoom;
         if (roomChanged) {
+            // Leaving the title screen: its transition draws the title picture flat, so the 3D picture stays until the next room.
+            N3DSRenderer_holdKeepPicture(lastRoom != NULL && runner->currentRoom != NULL && strcmp(lastRoom->name, "titleroom") == 0 &&
+                strcmp(runner->currentRoom->name, "rm_transition") == 0);
             // How the room just left ran, as a whole (the Perf line is per 5 s and mixes rooms).
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;

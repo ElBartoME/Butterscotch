@@ -6888,10 +6888,22 @@ void N3DSRenderer_captureHoldPicture(Renderer* base) {
     gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
 }
 
+static bool gHoldKeep;
+
+// While on, every frame shows the kept picture (the title screen's transition draws its snapshot flat).
+void N3DSRenderer_holdKeepPicture(bool on) {
+    gHoldKeep = on;
+}
+
 // A frame that drew no picture on the top screen shows the kept picture instead (both eyes).
 void N3DSRenderer_holdTopPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    if (gHoldCapturedFrame != renderer->frameSequence || gTopPictureFrame == renderer->frameSequence || renderer->hostOnBottom) return;
+    if (renderer->hostOnBottom) return;
+    if (gHoldKeep) {
+        if (!renderer->frozenTopValid) return;
+    } else if (gHoldCapturedFrame != renderer->frameSequence || gTopPictureFrame == renderer->frameSequence) {
+        return;
+    }
     gHoldCapturedFrame = 0;
     N3DSRenderer_drawFrozenTop(base);
     if (renderer->frozenTopRightValid && N3DSRenderer_beginRightEyeOverlay(base, false)) {

@@ -92,6 +92,7 @@ void N3DSRenderer_stereoPrepare(Renderer* renderer, bool gameOnTop);
 bool N3DSRenderer_stereoFinish(Renderer* renderer);
 void N3DSRenderer_holdTopPicture(Renderer* renderer);
 void N3DSRenderer_captureHoldPicture(Renderer* renderer);
+void N3DSRenderer_holdKeepPicture(bool on);
 void N3DSRenderer_logDiag(Renderer* renderer);
 // Stretch the game to the whole top screen (else integer scale, centred).
 void N3DSRenderer_setStretchToScreen(Renderer* renderer, bool stretch);
