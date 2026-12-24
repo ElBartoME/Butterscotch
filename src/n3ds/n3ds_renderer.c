@@ -6886,6 +6886,10 @@ static uint32_t gHoldCapturedFrame;
 static uint32_t gStereoTraceFrames; // n3ds_stereo.inc: frames to trace the 3D state of
 #endif
 
+#ifdef N3DS_FRAME_PROFILER
+void N3DSRenderer_traceStereoFrames(uint32_t frames) { gStereoTraceFrames = frames; }
+#endif
+
 void N3DSRenderer_captureHoldPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (!N3DSRenderer_captureFrozenTop(base)) return;

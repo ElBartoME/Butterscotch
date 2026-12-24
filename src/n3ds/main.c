@@ -1053,6 +1053,9 @@ int main(int argc, char** argv) {
 
         bool roomChanged = runner->currentRoom != lastRoom;
         if (roomChanged) {
+#ifdef N3DS_FRAME_PROFILER
+            N3DSRenderer_traceStereoFrames(12); // the 3D state of the new room's first frames
+#endif
             // How the room just left ran, as a whole (the Perf line is per 5 s and mixes rooms).
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;
