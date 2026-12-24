@@ -93,6 +93,9 @@ bool N3DSRenderer_stereoFinish(Renderer* renderer);
 void N3DSRenderer_holdTopPicture(Renderer* renderer);
 void N3DSRenderer_captureHoldPicture(Renderer* renderer);
 #ifdef N3DS_FRAME_PROFILER
+void N3DSRenderer_traceLeftRight(Renderer* renderer, int32_t frame);
+#endif
+#ifdef N3DS_FRAME_PROFILER
 void N3DSRenderer_traceStereoFrames(uint32_t frames);
 #endif
 void N3DSRenderer_logDiag(Renderer* renderer);

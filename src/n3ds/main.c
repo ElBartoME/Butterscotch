@@ -1145,6 +1145,9 @@ int main(int argc, char** argv) {
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
+#ifdef N3DS_FRAME_PROFILER
+            N3DSRenderer_traceLeftRight(renderer, (int32_t) runner->frameCount);
+#endif
             if (!paused && runner->pendingRoom >= 0) N3DSRenderer_captureHoldPicture(renderer);
             Runner_drawPre(runner, gWindowW, gWindowH);
             Runner_beginFrame(runner, gameW, gameH, gWindowW, gWindowH, gWindowW, gWindowH);

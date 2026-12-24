@@ -6891,12 +6891,32 @@ static uint32_t gStereoTraceFrames; // n3ds_stereo.inc: frames to trace the 3D s
 void N3DSRenderer_traceStereoFrames(uint32_t frames) { gStereoTraceFrames = frames; }
 #endif
 
+#ifdef N3DS_FRAME_PROFILER
+// Ground truth for the transition flicker: how much the left and right eye's finished pictures differ (call at the start
+// of a frame, before it clears them). 0 differing pixels in a frame shown in 3D is a flat frame.
+static uint32_t gLRTraceFrames;
+void N3DSRenderer_traceLeftRight(Renderer* base, int32_t frame) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (gLRTraceFrames == 0 || renderer->topTarget == NULL || renderer->topTargetRight == NULL) return;
+    gLRTraceFrames--;
+    N3DSRenderer_frameGate();
+    const uint32_t* l = (const uint32_t*) renderer->topTarget->frameBuf.colorBuf;
+    const uint32_t* r = (const uint32_t*) renderer->topTargetRight->frameBuf.colorBuf;
+    if (l == NULL || r == NULL) return;
+    uint32_t words = (uint32_t) renderer->topTarget->frameBuf.width * (uint32_t) renderer->topTarget->frameBuf.height, diff = 0;
+    for (uint32_t i = 0; i < words; i++) if (l[i] != r[i]) diff++;
+    logInfo("LR: picture shown by frame %d: %lu of %lu pixels differ between the eyes%s\n", (int) frame - 1, (unsigned long) diff,
+        (unsigned long) words, diff == 0 ? "  <-- FLAT" : "");
+}
+#endif
+
 void N3DSRenderer_captureHoldPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (!N3DSRenderer_captureFrozenTop(base)) return;
     gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
 #ifdef N3DS_FRAME_PROFILER
     gStereoTraceFrames = 8; // and the 3D state of the frames around the room change
+    gLRTraceFrames = 14;
 #endif
 }
 
