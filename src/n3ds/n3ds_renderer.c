@@ -6553,7 +6553,7 @@ bool N3DSRenderer_beginRightEyeOverlay(Renderer* base, bool frozen) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (renderer->topTargetRight == NULL) return false;
     if (frozen) {
-        bool show = renderer->frozenTopRightValid && N3DSRenderer_stereoEnabled() && N3DSInput_sliderState() > 0.05f;
+        bool show = renderer->frozenTopRightValid && N3DSRenderer_stereoEnabled() && N3DSInput_sliderState() > 0.01f;
         N3DSStereo_setShown(show);
         if (!show) return false;
     } else if (!N3DSStereo_lastFrameShown()) {

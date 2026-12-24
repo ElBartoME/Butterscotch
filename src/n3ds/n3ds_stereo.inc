@@ -955,8 +955,10 @@ void N3DSRenderer_stereoSetEnabled(bool enabled) {
 void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     float slider = N3DSInput_sliderState();
+    // 3D from the first step above the slider's notch (the shift is whole pixels: at least one at the lowest step).
     gStereo.shift = gStereo.maxShift * slider;
-    gStereo.wanted = gStereo.enabled && gameOnTop && gStereo.shift >= 0.5f && renderer != NULL && !renderer->hostOnBottom;
+    if (slider > 0.01f && gStereo.shift < 1.0f) gStereo.shift = 1.0f;
+    gStereo.wanted = gStereo.enabled && gameOnTop && slider > 0.01f && gStereo.shift >= 0.5f && renderer != NULL && !renderer->hostOnBottom;
     // The frame may already be open with this frame's wish unknown (leaving the pause screen: the room restore of the
     // frame before touches the renderer, which opens the next frame, recorded as flat since 3D wasn't wanted yet).
     // Nothing is drawn yet, so the recording starts now.
