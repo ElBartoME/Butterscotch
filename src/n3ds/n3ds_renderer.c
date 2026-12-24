@@ -6617,6 +6617,19 @@ void N3DSRenderer_drawFrozenTop(Renderer* base) {
     N3DSRenderer_endScreenOverlay(base);
 }
 
+// The kept right-eye picture, from its own texture struct. (The pause screen's way, swapping the two structs, leaves
+// citro2d drawing the left picture again: it only rebinds a texture when the pointer changes.)
+static void N3DSRenderer_drawFrozenTopRightPicture(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (!renderer->frozenTopRightValid) return;
+    N3DSRenderer_beginScreenOverlay(base, true);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    renderer->appliedBlendKey = 0;
+    C2D_Image image = { .tex = &renderer->frozenTopRight, .subtex = &renderer->frozenTopRightSubtex };
+    C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
+    N3DSRenderer_endScreenOverlay(base);
+}
+
 static void N3DSRenderer_beginFrame(Renderer* base, int32_t gameW, int32_t gameH, int32_t windowW, int32_t windowH) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     renderer->frameSequence++;
@@ -6959,13 +6972,13 @@ void N3DSRenderer_holdTopPicture(Renderer* base) {
         gHoldExtraFrames = 2;
     }
     N3DSRenderer_drawFrozenTop(base);
-    bool right = N3DSRenderer_beginRightEyeOverlay(base, true);
+    bool right = renderer->frozenTopRightValid && N3DSRenderer_beginRightEyeOverlay(base, false);
 #ifdef N3DS_FRAME_PROFILER
     logInfo("Hold: kept picture shown, right eye %d (kept right picture %d)\n", (int) right, (int) renderer->frozenTopRightValid);
 #endif
     if (right) {
-        N3DSRenderer_drawFrozenTop(base);
-        N3DSRenderer_endRightEyeOverlay(base, true);
+        N3DSRenderer_drawFrozenTopRightPicture(base);
+        N3DSRenderer_endRightEyeOverlay(base, false);
     }
 }
 
