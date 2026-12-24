@@ -6882,6 +6882,14 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
 // a row, so a room that really draws nothing stays black).
 void N3DSRenderer_holdTopPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+#ifdef N3DS_FRAME_PROFILER
+    if (base->runner->pendingRoom >= 0) {
+        N3DSSurface* held = gTopPicture.surfaceID >= 0 ? N3DSRenderer_getSurface(renderer, gTopPicture.surfaceID) : NULL;
+        logInfo("Hold: room change pending; picture valid %d, drawn in frame %lu (this is %lu), surface %d %s %dx%d, scale %.2f,%.2f, hostOnBottom %d\n",
+            (int) gTopPicture.valid, (unsigned long) gTopPicture.frame, (unsigned long) renderer->frameSequence, (int) gTopPicture.surfaceID,
+            held != NULL ? "exists" : "gone", held != NULL ? held->width : 0, held != NULL ? held->height : 0, gTopPicture.xscale, gTopPicture.yscale, (int) renderer->hostOnBottom);
+    }
+#endif
     if (!gTopPicture.valid || gTopPicture.frame == renderer->frameSequence || gTopPicture.frame + 1u != renderer->frameSequence) return;
     if (renderer->hostOnBottom) return;
     if (gTopPicture.surfaceID < 0 || N3DSRenderer_getSurface(renderer, gTopPicture.surfaceID) == NULL) return;
