@@ -25,7 +25,6 @@ static uint32_t gDraws;
 static bool gDumping;
 static uint32_t gDumpLines;
 static const char* gDumpKind = "";
-static double gFrameScreenRect, gFrameScreenImage; // this frame's screen fill by kind (N3DSFill_takeFrame)
 
 // Called by the citro2d hooks in n3ds_renderer.c.
 void N3DSFill_onSceneSize(u32 width, u32 height, bool tilt) {
@@ -55,8 +54,6 @@ static void N3DSFill_add(float x0, float y0, float x1, float y1, float area) {
     double px = (double) area * (double) ((cx1 - cx0) * (cy1 - cy0)) / (double) (bw * bh);
     if (gTargetScreen) {
         gScreenPx += px;
-        if (gDumpKind[0] == 'r') gFrameScreenRect += px;
-        else gFrameScreenImage += px;
     } else gOffscreenPx += px;
     gDraws++;
     int32_t label = N3DSFill_currentLabel();
@@ -123,12 +120,6 @@ void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float
 void N3DSFill_onScissor(float usedW, float usedH) {
     if (usedW < gTargetW) gTargetW = usedW;
     if (usedH < gTargetH) gTargetH = usedH;
-}
-
-void N3DSFill_takeFrame(double* screenRect, double* screenImage) {
-    *screenRect = gFrameScreenRect;
-    *screenImage = gFrameScreenImage;
-    gFrameScreenRect = gFrameScreenImage = 0.0;
 }
 
 uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, double* offscreenPx, uint32_t* draws) {

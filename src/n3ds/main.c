@@ -1053,9 +1053,6 @@ int main(int argc, char** argv) {
 
         bool roomChanged = runner->currentRoom != lastRoom;
         if (roomChanged) {
-#ifdef N3DS_FRAME_PROFILER
-            N3DSRenderer_traceStereoFrames(12); // the 3D state of the new room's first frames
-#endif
             // How the room just left ran, as a whole (the Perf line is per 5 s and mixes rooms).
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;
@@ -1145,9 +1142,6 @@ int main(int argc, char** argv) {
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
-#ifdef N3DS_FRAME_PROFILER
-            N3DSRenderer_traceLeftRight(renderer, (int32_t) runner->frameCount);
-#endif
             if (!paused && runner->pendingRoom >= 0) N3DSRenderer_captureHoldPicture(renderer);
             Runner_drawPre(runner, gWindowW, gWindowH);
             Runner_beginFrame(runner, gameW, gameH, gWindowW, gWindowH, gWindowW, gWindowH);
@@ -1286,23 +1280,6 @@ int main(int argc, char** argv) {
         // A frame over 25 ms (under 40 fps) is a hitch or a slowdown: say where it went (at most twice a second, so a
         // long stall doesn't turn into SD writes of its own).
         u64 frameEndMs = osGetTime();
-#ifdef N3DS_FRAME_PROFILER
-        {
-            // Every frame of rm_transition and the first 10 of any room: what reached the top screen (a frame with
-            // no image there, or a full-screen rect, is a black one).
-            static const Room* traceRoom = NULL;
-            static uint32_t traceFrames = 0;
-            double rectPx, imagePx;
-            N3DSFill_takeFrame(&rectPx, &imagePx);
-            if (runner->currentRoom != traceRoom) { traceRoom = runner->currentRoom; traceFrames = 0; }
-            traceFrames++;
-            const char* traceName = runner->currentRoom != NULL ? runner->currentRoom->name : "-";
-            if (traceFrames <= 10 || strcmp(traceName, "rm_transition") == 0) {
-                logInfo("Screen trace: frame %d (%s) #%lu: images %.0f kpx, rects %.0f kpx, %.1f ms\n", (int) runner->frameCount,
-                    traceName, (unsigned long) traceFrames, imagePx / 1000.0, rectPx / 1000.0, frameTimes[N3DS_FT_FRAME]);
-            }
-        }
-#endif
         if (roomChanged || (frameTimes[N3DS_FT_FRAME] > 25.0 && frameEndMs - lastSlowLogMs >= 500u)) {
             if (!roomChanged) lastSlowLogMs = frameEndMs;
             logInfo("%s %d (%s): %.1f ms = step %.1f + wait %.1f + draw %.1f (room change %.1f, texture gc %.1f, file flush %.1f) + prewarm %.1f; io %.1f, tex %.1f, fs %.1f, audio %.1f; %lu instances, %lu GPU flushes\n",

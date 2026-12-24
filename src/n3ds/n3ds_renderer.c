@@ -6143,7 +6143,6 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     // the soft edges of sprites came out cut).
     if (!ok && N3DSRenderer_releaseDeferredNow(renderer)) {
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-        logInfo("VRAMDBG freed the waiting textures for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
     }
     if (!ok && width >= 400 && width <= 512) {
         for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
@@ -6151,7 +6150,6 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         }
         N3DSRenderer_releaseDeferredNow(renderer);
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-        logInfo("VRAMDBG dropped the right-eye copies for a %dx%d surface: %s\n", (int) width, (int) height, ok ? "RGBA8 fits now" : "still short");
     }
     while (!ok) {
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
@@ -6852,15 +6850,7 @@ static N3DSSurface* N3DSRenderer_feedbackCopy(Renderer* base, int32_t surfaceID)
     return copy;
 }
 
-typedef struct {
-    bool valid;
-    uint32_t frame;
-    int32_t surfaceID, srcLeft, srcTop, srcWidth, srcHeight;
-    float x, y, xscale, yscale, alpha;
-    uint32_t color;
-} N3DSTopPicture;
-static N3DSTopPicture gTopPicture;
-static bool gHoldingTopPicture;
+static uint32_t gTopPictureFrame; // the last frame that drew a picture over the whole top screen
 
 static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
     N3DS_ZONE(N3DS_ZONE_SURFACE_DRAW);
@@ -6874,15 +6864,11 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
     }
 #endif
     if (surface == NULL) return;
-    if (renderer->activeSceneTarget == N3DS_SCENE_TARGET_TOP && !gHoldingTopPicture) {
-        // The picture that fills the top screen: kept, to show again if a frame draws none (the last frame of a room
-        // before AM2R's transition draws nothing there: a black frame between the room and its fade-out).
+    if (renderer->activeSceneTarget == N3DS_SCENE_TARGET_TOP) {
+        // A picture that fills the top screen: a frame without one shows the kept picture (N3DSRenderer_holdTopPicture).
         float w = (float) (srcWidth < 0 ? surface->width : srcWidth) * fabsf(xscale);
         float h = (float) (srcHeight < 0 ? surface->height : srcHeight) * fabsf(yscale);
-        if (w >= 396.0f && h >= 236.0f && angleDeg == 0.0f) {
-            gTopPicture = (N3DSTopPicture) { .valid = true, .frame = renderer->frameSequence, .surfaceID = surfaceID, .srcLeft = srcLeft, .srcTop = srcTop,
-                .srcWidth = srcWidth, .srcHeight = srcHeight, .x = x, .y = y, .xscale = xscale, .yscale = yscale, .color = color, .alpha = alpha };
-        }
+        if (w >= 396.0f && h >= 236.0f && angleDeg == 0.0f) gTopPictureFrame = renderer->frameSequence;
     }
     if (surfaceID == renderer->currentTargetSurface) {
         surface = N3DSRenderer_feedbackCopy(base, surfaceID);
@@ -6891,92 +6877,24 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
     N3DSRenderer_drawSurfaceRegion(base, surface, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color, alpha);
 }
 
-// The frame before a room change (its step has asked for one): the top screen as it was left by the frame before is
-// kept, in case this frame draws no picture of its own (AM2R's last frame of a room draws none: the transition takes
-// its snapshot instead).
+// The frame of a room change (its step has asked for one): the top screen as the frame before left it is kept, in case
+// this frame draws no picture of its own (AM2R's last frame of a room draws none: the transition takes its snapshot
+// instead, which would leave a black frame between the room and its fade-out).
 static uint32_t gHoldCapturedFrame;
-static uint32_t gHoldExtraFrames; // frames after the hold that still show the kept picture (the fade starts a little later)
-#ifdef N3DS_FRAME_PROFILER
-static uint32_t gStereoTraceFrames; // n3ds_stereo.inc: frames to trace the 3D state of
-#endif
-
-#ifdef N3DS_FRAME_PROFILER
-void N3DSRenderer_traceStereoFrames(uint32_t frames) { gStereoTraceFrames = frames; }
-#endif
-
-#ifdef N3DS_FRAME_PROFILER
-// Ground truth for the transition flicker: how much the left and right eye's finished pictures differ (call at the start
-// of a frame, before it clears them). 0 differing pixels in a frame shown in 3D is a flat frame.
-static uint32_t gLRTraceFrames;
-void N3DSRenderer_traceLeftRight(Renderer* base, int32_t frame) {
-    N3DSRenderer* renderer = (N3DSRenderer*) base;
-    if (gLRTraceFrames == 0 || renderer->topTarget == NULL || renderer->topTargetRight == NULL) return;
-    gLRTraceFrames--;
-    N3DSRenderer_frameGate();
-    const uint32_t* l = (const uint32_t*) renderer->topTarget->frameBuf.colorBuf;
-    const uint32_t* r = (const uint32_t*) renderer->topTargetRight->frameBuf.colorBuf;
-    if (l == NULL || r == NULL) return;
-    uint32_t words = (uint32_t) renderer->topTarget->frameBuf.width * (uint32_t) renderer->topTarget->frameBuf.height, diff = 0;
-    for (uint32_t i = 0; i < words; i++) if (l[i] != r[i]) diff++;
-    logInfo("LR: picture shown by frame %d: %lu of %lu pixels differ between the eyes%s\n", (int) frame - 1, (unsigned long) diff,
-        (unsigned long) words, diff == 0 ? "  <-- FLAT" : "");
-}
-#endif
 
 void N3DSRenderer_captureHoldPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (!N3DSRenderer_captureFrozenTop(base)) return;
-#ifdef N3DS_FRAME_PROFILER
-    {
-        // Is the kept picture itself flat? (the screen buffers as they were, and the two kept textures)
-        N3DSRenderer_frameGate();
-        const uint32_t* l = (const uint32_t*) renderer->topTarget->frameBuf.colorBuf;
-        const uint32_t* r = (const uint32_t*) renderer->topTargetRight->frameBuf.colorBuf;
-        uint32_t words = (uint32_t) renderer->topTarget->frameBuf.width * (uint32_t) renderer->topTarget->frameBuf.height, bufDiff = 0, texDiff = 0;
-        if (l != NULL && r != NULL) for (uint32_t i = 0; i < words; i++) if (l[i] != r[i]) bufDiff++;
-        if (renderer->frozenTopRightValid) {
-            const uint32_t* a = (const uint32_t*) renderer->frozenTop.data;
-            const uint32_t* b = (const uint32_t*) renderer->frozenTopRight.data;
-            for (uint32_t i = 0; i < (uint32_t) (N3DS_FROZEN_TEX_W * N3DS_FROZEN_TEX_H); i++) if (a[i] != b[i]) texDiff++;
-        }
-        logInfo("Hold: kept picture of frame %lu: %lu of %lu screen pixels differ between the eyes, %lu of the kept texture's pixels (right kept %d, left buffer %p right buffer %p)\n",
-            (unsigned long) renderer->frameSequence, (unsigned long) bufDiff, (unsigned long) words, (unsigned long) texDiff,
-            (int) renderer->frozenTopRightValid, (const void*) l, (const void*) r);
-    }
-#endif
     gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
-#ifdef N3DS_FRAME_PROFILER
-    gStereoTraceFrames = 8; // and the 3D state of the frames around the room change
-    gLRTraceFrames = 14;
-#endif
 }
 
-// A frame that drew no picture on the top screen shows the kept picture instead (both eyes), so there is no black
-// frame between the room and its fade-out.
+// A frame that drew no picture on the top screen shows the kept picture instead (both eyes).
 void N3DSRenderer_holdTopPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-#ifdef N3DS_FRAME_PROFILER
-    if (base->runner->pendingRoom >= 0) {
-        logInfo("Hold: room change pending; picture drawn in frame %lu (this is %lu), kept picture from frame %lu, hostOnBottom %d\n",
-            (unsigned long) gTopPicture.frame, (unsigned long) renderer->frameSequence, (unsigned long) gHoldCapturedFrame, (int) renderer->hostOnBottom);
-    }
-#endif
-    bool extra = false;
-    if (gHoldExtraFrames > 0) {
-        gHoldExtraFrames--;
-        extra = !renderer->hostOnBottom;
-    }
-    if (!extra) {
-        if (gHoldCapturedFrame != renderer->frameSequence || gTopPicture.frame == renderer->frameSequence || renderer->hostOnBottom) return;
-        gHoldCapturedFrame = 0;
-        gHoldExtraFrames = 2;
-    }
+    if (gHoldCapturedFrame != renderer->frameSequence || gTopPictureFrame == renderer->frameSequence || renderer->hostOnBottom) return;
+    gHoldCapturedFrame = 0;
     N3DSRenderer_drawFrozenTop(base);
-    bool right = renderer->frozenTopRightValid && N3DSRenderer_beginRightEyeOverlay(base, false);
-#ifdef N3DS_FRAME_PROFILER
-    logInfo("Hold: kept picture shown, right eye %d (kept right picture %d)\n", (int) right, (int) renderer->frozenTopRightValid);
-#endif
-    if (right) {
+    if (renderer->frozenTopRightValid && N3DSRenderer_beginRightEyeOverlay(base, false)) {
         N3DSRenderer_drawFrozenTopRightPicture(base);
         N3DSRenderer_endRightEyeOverlay(base, false);
     }
