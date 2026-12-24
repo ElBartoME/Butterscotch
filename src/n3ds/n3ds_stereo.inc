@@ -1155,6 +1155,18 @@ bool N3DSRenderer_stereoFinish(Renderer* base) {
             (unsigned long) renderer->frameSequence, (int) show, (int) recorded, (unsigned long) dependent, (unsigned long) valid,
             (unsigned long) withRight, (unsigned long) gStereo.flatSurfaces, (unsigned long) arrlenu(gStereo.records),
             (unsigned long) (vramSpaceFree() / 1024u));
+        char list[200];
+        size_t len = 0;
+        list[0] = 0;
+        for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces) && len + 24 < sizeof(list); i++) {
+            const N3DSSurface* s = &renderer->surfaces[i];
+            if (s->texture.data == NULL) continue;
+            bool dep = i < arrlen(gStereo.eyeDependent) && gStereo.eyeDependent[i];
+            if (!dep && !s->rightValid && s->rightTarget == NULL) continue;
+            len += (size_t) snprintf(list + len, sizeof(list) - len, " %ld:%ux%u%s%s%s", (long) i, (unsigned) s->width, (unsigned) s->height,
+                dep ? " dep" : "", s->rightValid ? " valid" : "", s->rightTarget != NULL ? " R" : "");
+        }
+        logInfo("3D trace %lu surfaces:%s\n", (unsigned long) renderer->frameSequence, list);
     }
     if (!show && gStereo.wanted) {
         static uint32_t loggedFlat = 0;
