@@ -6913,6 +6913,24 @@ void N3DSRenderer_traceLeftRight(Renderer* base, int32_t frame) {
 void N3DSRenderer_captureHoldPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (!N3DSRenderer_captureFrozenTop(base)) return;
+#ifdef N3DS_FRAME_PROFILER
+    {
+        // Is the kept picture itself flat? (the screen buffers as they were, and the two kept textures)
+        N3DSRenderer_frameGate();
+        const uint32_t* l = (const uint32_t*) renderer->topTarget->frameBuf.colorBuf;
+        const uint32_t* r = (const uint32_t*) renderer->topTargetRight->frameBuf.colorBuf;
+        uint32_t words = (uint32_t) renderer->topTarget->frameBuf.width * (uint32_t) renderer->topTarget->frameBuf.height, bufDiff = 0, texDiff = 0;
+        if (l != NULL && r != NULL) for (uint32_t i = 0; i < words; i++) if (l[i] != r[i]) bufDiff++;
+        if (renderer->frozenTopRightValid) {
+            const uint32_t* a = (const uint32_t*) renderer->frozenTop.data;
+            const uint32_t* b = (const uint32_t*) renderer->frozenTopRight.data;
+            for (uint32_t i = 0; i < (uint32_t) (N3DS_FROZEN_TEX_W * N3DS_FROZEN_TEX_H); i++) if (a[i] != b[i]) texDiff++;
+        }
+        logInfo("Hold: kept picture of frame %lu: %lu of %lu screen pixels differ between the eyes, %lu of the kept texture's pixels (right kept %d, left buffer %p right buffer %p)\n",
+            (unsigned long) renderer->frameSequence, (unsigned long) bufDiff, (unsigned long) words, (unsigned long) texDiff,
+            (int) renderer->frozenTopRightValid, (const void*) l, (const void*) r);
+    }
+#endif
     gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
 #ifdef N3DS_FRAME_PROFILER
     gStereoTraceFrames = 8; // and the 3D state of the frames around the room change
