@@ -1142,6 +1142,7 @@ int main(int argc, char** argv) {
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
+            if (!paused && runner->pendingRoom >= 0) N3DSRenderer_captureHoldPicture(renderer);
             Runner_drawPre(runner, gWindowW, gWindowH);
             Runner_beginFrame(runner, gameW, gameH, gWindowW, gWindowH, gWindowW, gWindowH);
         }
@@ -1168,8 +1169,8 @@ int main(int argc, char** argv) {
         {
             // The right eye (when the frame is in 3D): the frame's drawing played back with far layers moved.
             N3DS_ZONE(N3DS_ZONE_GUI);
-            if (!paused) N3DSRenderer_holdTopPicture(renderer);
             N3DSRenderer_stereoFinish(renderer);
+            if (!paused) N3DSRenderer_holdTopPicture(renderer);
             N3DS_FILL_LABEL(N3DS_FILL_NONE);
         }
 #ifdef N3DS_DIAG_PATTERN

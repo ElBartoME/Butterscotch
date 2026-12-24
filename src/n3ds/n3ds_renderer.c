@@ -6878,28 +6878,34 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
     N3DSRenderer_drawSurfaceRegion(base, surface, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color, alpha);
 }
 
-// A frame that drew no picture on the top screen shows the previous frame's picture again (once: not a second frame in
-// a row, so a room that really draws nothing stays black).
+// The frame before a room change (its step has asked for one): the top screen as it was left by the frame before is
+// kept, in case this frame draws no picture of its own (AM2R's last frame of a room draws none: the transition takes
+// its snapshot instead).
+static uint32_t gHoldCapturedFrame;
+
+void N3DSRenderer_captureHoldPicture(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (!N3DSRenderer_captureFrozenTop(base)) return;
+    gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
+}
+
+// A frame that drew no picture on the top screen shows the kept picture instead (both eyes), so there is no black
+// frame between the room and its fade-out.
 void N3DSRenderer_holdTopPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
 #ifdef N3DS_FRAME_PROFILER
     if (base->runner->pendingRoom >= 0) {
-        N3DSSurface* held = gTopPicture.surfaceID >= 0 ? N3DSRenderer_getSurface(renderer, gTopPicture.surfaceID) : NULL;
-        logInfo("Hold: room change pending; picture valid %d, drawn in frame %lu (this is %lu), surface %d %s %dx%d, scale %.2f,%.2f, hostOnBottom %d\n",
-            (int) gTopPicture.valid, (unsigned long) gTopPicture.frame, (unsigned long) renderer->frameSequence, (int) gTopPicture.surfaceID,
-            held != NULL ? "exists" : "gone", held != NULL ? held->width : 0, held != NULL ? held->height : 0, gTopPicture.xscale, gTopPicture.yscale, (int) renderer->hostOnBottom);
+        logInfo("Hold: room change pending; picture drawn in frame %lu (this is %lu), kept picture from frame %lu, hostOnBottom %d\n",
+            (unsigned long) gTopPicture.frame, (unsigned long) renderer->frameSequence, (unsigned long) gHoldCapturedFrame, (int) renderer->hostOnBottom);
     }
 #endif
-    if (!gTopPicture.valid || gTopPicture.frame == renderer->frameSequence || gTopPicture.frame + 1u != renderer->frameSequence) return;
-    if (renderer->hostOnBottom) return;
-    if (gTopPicture.surfaceID < 0 || N3DSRenderer_getSurface(renderer, gTopPicture.surfaceID) == NULL) return;
-    N3DSRenderer_sceneBeginTarget(renderer, N3DS_SCENE_TARGET_TOP, false);
-    gHoldingTopPicture = true;
-    N3DSRenderer_drawSurface(base, gTopPicture.surfaceID, gTopPicture.srcLeft, gTopPicture.srcTop, gTopPicture.srcWidth, gTopPicture.srcHeight,
-        gTopPicture.x, gTopPicture.y, gTopPicture.xscale, gTopPicture.yscale, 0.0f, gTopPicture.color, gTopPicture.alpha);
-    gHoldingTopPicture = false;
-    gTopPicture.frame = renderer->frameSequence; // counts as drawn: a second black frame is left alone
-    N3DSRenderer_flushC2DQueue(renderer);
+    if (gHoldCapturedFrame != renderer->frameSequence || gTopPicture.frame == renderer->frameSequence || renderer->hostOnBottom) return;
+    gHoldCapturedFrame = 0;
+    N3DSRenderer_drawFrozenTop(base);
+    if (N3DSRenderer_beginRightEyeOverlay(base, true)) {
+        N3DSRenderer_drawFrozenTop(base);
+        N3DSRenderer_endRightEyeOverlay(base, true);
+    }
 }
 
 static void N3DSRenderer_drawSurfaceColor(Renderer* base, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {
