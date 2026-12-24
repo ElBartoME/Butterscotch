@@ -6882,6 +6882,7 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
 // kept, in case this frame draws no picture of its own (AM2R's last frame of a room draws none: the transition takes
 // its snapshot instead).
 static uint32_t gHoldCapturedFrame;
+static uint32_t gHoldExtraFrames; // frames after the hold that still show the kept picture (the fade starts a little later)
 #ifdef N3DS_FRAME_PROFILER
 static uint32_t gStereoTraceFrames; // n3ds_stereo.inc: frames to trace the 3D state of
 #endif
@@ -6909,8 +6910,16 @@ void N3DSRenderer_holdTopPicture(Renderer* base) {
             (unsigned long) gTopPicture.frame, (unsigned long) renderer->frameSequence, (unsigned long) gHoldCapturedFrame, (int) renderer->hostOnBottom);
     }
 #endif
-    if (gHoldCapturedFrame != renderer->frameSequence || gTopPicture.frame == renderer->frameSequence || renderer->hostOnBottom) return;
-    gHoldCapturedFrame = 0;
+    bool extra = false;
+    if (gHoldExtraFrames > 0) {
+        gHoldExtraFrames--;
+        extra = !renderer->hostOnBottom;
+    }
+    if (!extra) {
+        if (gHoldCapturedFrame != renderer->frameSequence || gTopPicture.frame == renderer->frameSequence || renderer->hostOnBottom) return;
+        gHoldCapturedFrame = 0;
+        gHoldExtraFrames = 2;
+    }
     N3DSRenderer_drawFrozenTop(base);
     bool right = N3DSRenderer_beginRightEyeOverlay(base, true);
 #ifdef N3DS_FRAME_PROFILER
