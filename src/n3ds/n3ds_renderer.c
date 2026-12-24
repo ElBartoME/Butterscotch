@@ -6882,11 +6882,17 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
 // kept, in case this frame draws no picture of its own (AM2R's last frame of a room draws none: the transition takes
 // its snapshot instead).
 static uint32_t gHoldCapturedFrame;
+#ifdef N3DS_FRAME_PROFILER
+static uint32_t gStereoTraceFrames; // n3ds_stereo.inc: frames to trace the 3D state of
+#endif
 
 void N3DSRenderer_captureHoldPicture(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (!N3DSRenderer_captureFrozenTop(base)) return;
     gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
+#ifdef N3DS_FRAME_PROFILER
+    gStereoTraceFrames = 8; // and the 3D state of the frames around the room change
+#endif
 }
 
 // A frame that drew no picture on the top screen shows the kept picture instead (both eyes), so there is no black
@@ -6902,7 +6908,11 @@ void N3DSRenderer_holdTopPicture(Renderer* base) {
     if (gHoldCapturedFrame != renderer->frameSequence || gTopPicture.frame == renderer->frameSequence || renderer->hostOnBottom) return;
     gHoldCapturedFrame = 0;
     N3DSRenderer_drawFrozenTop(base);
-    if (N3DSRenderer_beginRightEyeOverlay(base, true)) {
+    bool right = N3DSRenderer_beginRightEyeOverlay(base, true);
+#ifdef N3DS_FRAME_PROFILER
+    logInfo("Hold: kept picture shown, right eye %d (kept right picture %d)\n", (int) right, (int) renderer->frozenTopRightValid);
+#endif
+    if (right) {
         N3DSRenderer_drawFrozenTop(base);
         N3DSRenderer_endRightEyeOverlay(base, true);
     }
