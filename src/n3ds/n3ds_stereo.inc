@@ -447,7 +447,7 @@ static bool N3DSStereo_allocRightEx(N3DSRenderer* renderer, N3DSSurface* surface
     bool got = false;
     for (int attempt = 0; attempt < 2 && !got; attempt++) {
         got = N3DSStereo_allocTexture(renderer, &tmp, w, h, fmt) ||
-            (fmt == GPU_RGBA8 && lowColour && N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u)) ||
+            (lowColour && N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u)) ||
             (lowColour && fmt == GPU_RGBA8 && N3DSStereo_allocTexture(renderer, &tmp, w, h, GPU_RGBA5551));
         if (!got && (attempt > 0 || !N3DSRenderer_releaseDeferredNow(renderer))) break;
     }
