@@ -5005,12 +5005,20 @@ static void N3DSRenderer_drawTiled(Renderer* base, int32_t tpagIndex, float orig
     float tileGameW = (float) cropW * xscale;
     float tileGameH = (float) cropH * yscale;
 
+    float viewLeft, viewTop, viewRight, viewBottom;
+    N3DSRenderer_getVisibleRoomRect(renderer, &viewLeft, &viewTop, &viewRight, &viewBottom);
+    // The picture can reach past the room's sides (AM2R's 400-wide view of a 320-wide room, as in the intro, and a far
+    // layer moved for one eye): the repeats cover all of it, not only the room, or strips at the screen's edges show
+    // the layer or not depending on where the pattern has scrolled to.
+    if (tileX) {
+        if (startX > viewLeft) startX -= ceilf((startX - viewLeft) / tileW) * tileW;
+        if (viewRight > endX) endX = viewRight;
+    }
+
     int32_t tilesX = tileX ? ((int32_t) ((endX - startX) / tileW) + 1) : 1;
     int32_t tilesY = tileY ? ((int32_t) ((endY - startY) / tileH) + 1) : 1;
     if (tilesX <= 0 || tilesY <= 0) return;
 
-    float viewLeft, viewTop, viewRight, viewBottom;
-    N3DSRenderer_getVisibleRoomRect(renderer, &viewLeft, &viewTop, &viewRight, &viewBottom);
     int32_t startTileX = 0;
     int32_t endTileX = tilesX;
     int32_t startTileY = 0;
