@@ -742,6 +742,37 @@ static void N3DSAm2r_freeStaleLightMap(void) {
     if (current >= 0) lastSurface = current;
 }
 
+// Omega and Zeta Metroids and the Queen's head draw themselves through a surface they free and make again every frame
+// and have no Destroy event: every time such a room was left one surface stayed behind (128 to 256 KB of video
+// memory), until the right-eye copies of the 3D mode no longer fitted. The surface of one that is gone is freed.
+static void N3DSAm2r_freeStaleMonsterSurfaces(void) {
+    static const char* const names[] = { "oMOmega", "oMZeta", "oQueenHead" };
+    static int32_t objects[3] = { -2, -2, -2 };
+    static int32_t last[12];
+    static int lastCount = 0;
+    int32_t current[12];
+    int count = 0;
+    for (int k = 0; k < 3; k++) {
+        if (objects[k] == -2) objects[k] = N3DSGml_objectIndex(names[k]);
+    }
+    // Deactivated instances too: they keep their surface and free that id again when they are drawn.
+    for (ptrdiff_t i = 0; i < arrlen(gAm2r.runner->instances) && count < 12; i++) {
+        Instance* inst = gAm2r.runner->instances[i];
+        if (inst == NULL || inst->destroyed) continue;
+        if (inst->objectIndex != objects[0] && inst->objectIndex != objects[1] && inst->objectIndex != objects[2]) continue;
+        double surf = -1.0;
+        if (N3DSGml_getVar(inst, "surf", &surf) && surf >= 0.0) current[count++] = (int32_t) surf;
+    }
+    Renderer* renderer = gAm2r.runner->renderer;
+    for (int i = 0; i < lastCount && renderer != NULL; i++) {
+        bool held = false;
+        for (int j = 0; j < count; j++) held = held || current[j] == last[i];
+        if (!held && renderer->vtable->surfaceExists(renderer, last[i])) renderer->vtable->surfaceFree(renderer, last[i]);
+    }
+    memcpy(last, current, sizeof(current[0]) * (size_t) count);
+    lastCount = count;
+}
+
 // The pause screens (items, log) are laid out for the game's 426-wide picture, and the bottom screen is 320 wide: they
 // came out cropped on both sides. While paused the game is told it has no widescreen, so it lays them out for 320.
 static void N3DSAm2r_pauseLayout(void) {
@@ -793,6 +824,7 @@ static void N3DSAm2r_applyLighting(void) {
     N3DSAm2r_pauseLayout();
     N3DSAm2r_freeStaleLightMap();
     N3DSAm2r_freeStaleWaterSurface();
+    N3DSAm2r_freeStaleMonsterSurfaces();
     static int32_t engine = -2;
     static int lastApplied = -1;
     if (engine == -2) engine = N3DSGml_objectIndex("oLightEngine");
