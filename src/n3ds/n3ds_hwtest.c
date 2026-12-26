@@ -10,6 +10,7 @@
 #include "n3ds_am2r_native.h"
 #include "n3ds_gml.h"
 #include "n3ds_input.h"
+#include "../log.h"
 #include "n3ds_renderer.h"
 #include "n3ds_screen.h"
 #ifdef N3DS_ENABLE_AUDIO
@@ -238,6 +239,7 @@ static void N3DSHwtest_next(void) {
             snprintf(out, sizeof(out), "hwtest: vram %s 3dframes=%lu flat=%lu right16=%lu minfree=%ldKB", word, (unsigned long) v.frames,
                 (unsigned long) v.flat, (unsigned long) v.lowColour, v.frames > 0 ? (long) v.minFreeKb : -1L);
             hwtLog(out);
+            logInfo("%s\n", out); // log.txt too: a sweep over many rooms outruns the link's log
             N3DSRenderer_logVramState(gHw.runner->renderer, word);
         } else if (strcmp(line, "profile") == 0) {
             gHw.profile = true;
