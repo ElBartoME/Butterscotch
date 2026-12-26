@@ -612,6 +612,20 @@ static void N3DSStereo_buryZombies(N3DSRenderer* renderer) {
     arrsetlen(gStereo.zombies, 0);
 }
 
+// A 16-bit right-eye copy stands in while VRAM is short (the right eye then shows steps in gradients): once a 32-bit
+// one fits, it is given up, and the surface's next bind makes it again in 32 bit.
+static void N3DSStereo_upgradeRight(N3DSRenderer* renderer) {
+    uint32_t free = vramSpaceFree();
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+        N3DSSurface* surface = &renderer->surfaces[i];
+        if (surface->rightTarget == NULL || surface->texture.fmt != GPU_RGBA8 || surface->rightTexture.fmt != GPU_RGBA5551) continue;
+        uint32_t size = (uint32_t) surface->texture.width * (uint32_t) surface->texture.height * 4u;
+        if (free < size + 64u * 1024u) continue;
+        free -= size;
+        N3DSStereo_releaseRight(renderer, surface);
+    }
+}
+
 // The frame opens (N3DSRenderer_frameGate): start recording if this frame is in 3D.
 static void N3DSStereo_frameOpened(void) {
     N3DSRenderer* renderer = gStereo.renderer;
@@ -632,7 +646,10 @@ static void N3DSStereo_frameOpened(void) {
     gStereo.viewDrawsBeforeSplit = 0;
     gStereo.flatSurfaces = 0;
     gStereo.recording = renderer != NULL && gStereo.wanted && renderer->topTargetRight != NULL;
-    if (gStereo.recording) N3DSStereo_captureState(renderer, &gStereo.startState);
+    if (gStereo.recording) {
+        N3DSStereo_upgradeRight(renderer);
+        N3DSStereo_captureState(renderer, &gStereo.startState);
+    }
 }
 
 static u64 gStereoReplayTicks = 0;
