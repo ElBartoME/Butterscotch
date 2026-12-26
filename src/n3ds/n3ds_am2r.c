@@ -773,6 +773,33 @@ static void N3DSAm2r_freeStaleMonsterSurfaces(void) {
     lastCount = count;
 }
 
+// oControl.screen_surface (592 x 256, 512 KB of video memory) holds the frozen picture behind the pause screen, a
+// transition or the death sequence, and stayed after them for the rest of the session: the right-eye copies of the 3D
+// mode then did not fit, or only in 16 bit. It is freed once nothing has drawn from it for two seconds; the game
+// checks surface_exists and makes it again.
+static void N3DSAm2r_freeIdleScreenSurface(void) {
+    static const char* const names[] = { "oSS_Bg", "oTransition", "oDeathSequence", "oItemCutscene", "oMapScrBG3" };
+    static int32_t objects[5] = { -2, -2, -2, -2, -2 };
+    static int32_t subscreen = -2, transition = -2;
+    static int quiet = 0;
+    if (subscreen == -2) subscreen = N3DSGml_roomIndex("rm_subscreen");
+    if (transition == -2) transition = N3DSGml_roomIndex("rm_transition");
+    Runner* runner = gAm2r.runner;
+    bool busy = N3DSPause_isPaused() || runner->pendingRoom >= 0 || runner->currentRoomIndex == subscreen ||
+        runner->currentRoomIndex == transition;
+    for (int k = 0; k < 5 && !busy; k++) {
+        if (objects[k] == -2) objects[k] = N3DSGml_objectIndex(names[k]);
+        busy = objects[k] >= 0 && N3DSGml_anyInstance(objects[k]) != NULL;
+    }
+    quiet = busy ? 0 : quiet + 1;
+    if (quiet < 120) return;
+    Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
+    double surface = -1.0;
+    Renderer* renderer = runner->renderer;
+    if (control == NULL || renderer == NULL || !N3DSGml_getVar(control, "screen_surface", &surface) || surface < 0.0) return;
+    if (renderer->vtable->surfaceExists(renderer, (int32_t) surface)) renderer->vtable->surfaceFree(renderer, (int32_t) surface);
+}
+
 // The pause screens (items, log) are laid out for the game's 426-wide picture, and the bottom screen is 320 wide: they
 // came out cropped on both sides. While paused the game is told it has no widescreen, so it lays them out for 320.
 static void N3DSAm2r_pauseLayout(void) {
@@ -825,6 +852,7 @@ static void N3DSAm2r_applyLighting(void) {
     N3DSAm2r_freeStaleLightMap();
     N3DSAm2r_freeStaleWaterSurface();
     N3DSAm2r_freeStaleMonsterSurfaces();
+    N3DSAm2r_freeIdleScreenSurface();
     static int32_t engine = -2;
     static int lastApplied = -1;
     if (engine == -2) engine = N3DSGml_objectIndex("oLightEngine");
