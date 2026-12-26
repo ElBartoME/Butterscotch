@@ -434,6 +434,7 @@ static bool N3DSStereo_allocTexture(N3DSRenderer* renderer, N3DSSurface* tmp, ui
 }
 
 // lowColour: a 16-bit copy will do when a 32-bit one doesn't fit (a right-eye copy, not a layer that needs its alpha).
+// A layer may take the last of the VRAM too: without it the view cannot be split.
 static bool N3DSStereo_allocRightEx(N3DSRenderer* renderer, N3DSSurface* surface, bool lowColour) {
     if (surface->rightTarget != NULL) return true;
     N3DSSurface tmp;
@@ -447,7 +448,7 @@ static bool N3DSStereo_allocRightEx(N3DSRenderer* renderer, N3DSSurface* surface
     bool got = false;
     for (int attempt = 0; attempt < 2 && !got; attempt++) {
         got = N3DSStereo_allocTexture(renderer, &tmp, w, h, fmt) ||
-            (lowColour && N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u)) ||
+            N3DSStereo_allocTextureMargin(renderer, &tmp, w, h, fmt, 64u * 1024u) ||
             (lowColour && fmt == GPU_RGBA8 && N3DSStereo_allocTexture(renderer, &tmp, w, h, GPU_RGBA5551));
         if (!got && (attempt > 0 || !N3DSRenderer_releaseDeferredNow(renderer))) break;
     }
