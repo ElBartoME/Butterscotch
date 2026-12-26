@@ -32,3 +32,6 @@ void N3DSScreenshot_captureIfRequested(Renderer* renderer);
 
 // The 3D slider (0..1), or what the test harness set it to ("slider <frame> <value>").
 float N3DSInput_sliderState(void);
+#ifdef N3DS_HWTEST
+void N3DSInput_setSliderOverride(float slider); // 0..1 instead of the console's slider; negative: the real one
+#endif

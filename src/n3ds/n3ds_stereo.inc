@@ -898,7 +898,32 @@ void N3DSRenderer_stereoStatus(char* out, size_t size) {
 }
 
 
-#ifdef N3DS_FRAME_PROFILER
+#ifdef N3DS_HWTEST
+static N3DSStereoVramStats gStereoVramStats = { .minFreeKb = UINT32_MAX };
+
+void N3DSRenderer_noteStereoVram(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (!gStereo.shownLastFrame) return;
+    uint32_t freeKb = vramSpaceFree() / 1024u;
+    bool low = false;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+        const N3DSSurface* sf = &renderer->surfaces[i];
+        if (sf->exists && sf->rightTexture.data != NULL && sf->texture.fmt == GPU_RGBA8 && sf->rightTexture.fmt != GPU_RGBA8) low = true;
+    }
+    gStereoVramStats.frames++;
+    gStereoVramStats.flat += gStereo.flatSurfaces > 0;
+    gStereoVramStats.lowColour += low;
+    if (freeKb < gStereoVramStats.minFreeKb) gStereoVramStats.minFreeKb = freeKb;
+}
+
+N3DSStereoVramStats N3DSRenderer_takeStereoVramStats(void) {
+    N3DSStereoVramStats stats = gStereoVramStats;
+    gStereoVramStats = (N3DSStereoVramStats) { .minFreeKb = UINT32_MAX };
+    return stats;
+}
+#endif
+
+#if defined(N3DS_FRAME_PROFILER) || defined(N3DS_HWTEST)
 // Where the VRAM is: every live surface with its right-eye copy, the split layers, the reuse pool, what waits to be
 // freed. Logged at room starts, when 3D switches on or off, and now and then (profiler builds).
 void N3DSRenderer_logVramState(Renderer* base, const char* tag) {
@@ -927,7 +952,7 @@ void N3DSRenderer_logVramState(Renderer* base, const char* tag) {
         if (!sf->exists || sf->texture.data == NULL) continue;
         logInfo("VramState[%s]:   surface %d %dx%d tex %ux%u fmt %d %lu KB%s%s\n", tag, (int) i, (int) sf->width, (int) sf->height,
             (unsigned) sf->texture.width, (unsigned) sf->texture.height, (int) sf->texture.fmt, (unsigned long) (sf->texture.size / 1024u),
-            sf->rightTexture.data != NULL ? " +right" : "", sf->stereoIndependent ? " flat" : "");
+            sf->rightTexture.data == NULL ? "" : sf->rightTexture.fmt == sf->texture.fmt ? " +right" : " +right16", sf->stereoIndependent ? " flat" : "");
     }
 }
 #endif

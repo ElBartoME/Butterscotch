@@ -82,7 +82,14 @@ void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
 // these when begin says so. frozen: the frozen frame is shown.
 bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);
 void N3DSRenderer_endRightEyeOverlay(Renderer* renderer, bool frozen);
-#ifdef N3DS_FRAME_PROFILER
+#ifdef N3DS_HWTEST
+// 3D frames since the last call with a surface shown flat / with a 16-bit right-eye copy of a 32-bit surface, and the
+// least free VRAM (KB) at a frame's end.
+typedef struct { uint32_t frames, flat, lowColour, minFreeKb; } N3DSStereoVramStats;
+N3DSStereoVramStats N3DSRenderer_takeStereoVramStats(void);
+void N3DSRenderer_noteStereoVram(Renderer* renderer); // once per frame
+#endif
+#if defined(N3DS_FRAME_PROFILER) || defined(N3DS_HWTEST)
 void N3DSRenderer_logVramState(Renderer* renderer, const char* tag);
 #endif
 void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug monitor

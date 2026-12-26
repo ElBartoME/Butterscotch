@@ -103,6 +103,12 @@ float N3DSInput_sliderState(void) {
     return gSliderOverride >= 0.0f ? gSliderOverride : osGet3DSliderState();
 }
 
+#ifdef N3DS_HWTEST
+void N3DSInput_setSliderOverride(float slider) {
+    gSliderOverride = slider;
+}
+#endif
+
 static void N3DSInput_loadHarness(void) {
     FILE* f = fopen(N3DS_SD_DIR "harness.txt", "r");
     if (f == NULL) return;
