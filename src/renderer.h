@@ -189,6 +189,9 @@ typedef struct {
     // Optional: the room-space rectangle the current target shows through the current view (nullptr or false =
     // unknown). The runner then hands over only the tiles near it instead of every tile in the room.
     bool (*getVisibleRoomRect)(Renderer* renderer, float* left, float* top, float* right, float* bottom);
+    // Optional: the texture page a tile is drawn from (-1 = unknown). Tiles that don't overlap can then be drawn grouped
+    // by page, which saves the GPU a texture change between neighbours from different pages.
+    int32_t (*tileBatchKey)(Renderer* renderer, RoomTile* tile);
     void (*drawSpriteTiled)(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale, float yscale, bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha);
     // Surface Functions
     int32_t (*createSurface)(Renderer* renderer, int32_t width, int32_t height);
@@ -264,6 +267,13 @@ struct Renderer {
     bool texFilter;
     BlendFactors blendFactors;
     int32_t cameraCurrent;
+    // The depth of what the runner is drawing in a view (Runner_draw), for renderers that put far layers behind the
+    // screen in stereoscopic 3D (3DS). stereoDepthValid is false outside a view's drawables.
+    bool stereoDepthValid;
+    int32_t stereoDepth;
+    // When set, called as a view's drawing (Runner_draw) starts, with the view's target bound, and as it ends.
+    void (*viewDrawBegin)(Renderer* renderer);
+    void (*viewDrawEnd)(Renderer* renderer);
 };
 
 // ===[ Shared Helpers (platform-agnostic) ]===

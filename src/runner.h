@@ -761,6 +761,9 @@ struct Runner {
     RuntimeBackground backgrounds[8];
     uint32_t backgroundColor;      // runtime-mutable (BGR format)
     bool drawBackgroundColor;
+    // Set by a port each frame when something drawn later covers the whole view with opaque pixels: the view's
+    // background colour and the room's (non-foreground) backgrounds would never be seen (AM2R's oBackground).
+    bool backBackgroundsCovered;
     bool shouldExit;
     bool paused;
     bool debugMode;

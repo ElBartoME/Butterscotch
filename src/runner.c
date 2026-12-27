@@ -19,6 +19,9 @@
 #include "stb_ds.h"
 #ifdef N3DS_FRAME_PROFILER
 #include "n3ds/n3ds_prof.h"
+#define RUNNER_FILL_LABEL(label) N3DS_FILL_LABEL(label)
+#else
+#define RUNNER_FILL_LABEL(label) ((void) 0)
 #endif
 #ifdef __3DS__
 #include "n3ds/n3ds_am2r_native.h"
@@ -646,6 +649,7 @@ static void renderBackgroundElement(Runner* runner, RuntimeBackgroundElement* bg
 // Legacy GameMaker: Studio 1.x backgrounds
 static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
     if (runner->renderer == nullptr) return;
+    if (!foreground && runner->backBackgroundsCovered) return;
     DataWin* dataWin = runner->dataWin;
     float roomW = (float) runner->currentRoom->width;
     float roomH = (float) runner->currentRoom->height;
@@ -656,6 +660,7 @@ static void drawGMS1Backgrounds(Runner* runner, bool foreground) {
         if (0 > bg->backgroundIndex) continue;
 
         int32_t tpagIndex = Renderer_resolveBackgroundTPAGIndex(dataWin, bg->backgroundIndex);
+        RUNNER_FILL_LABEL(N3DS_FILL_BACKGROUND(i));
 
         drawBackground(
             runner,
@@ -985,6 +990,64 @@ static void buildTileRuns(Runner* runner, Room* room) {
     }
 }
 
+// Draws the tiles gathered from one run. Tiles that touch no other tile can be drawn in any order, so they go out
+// grouped by texture page (a page change costs the GPU a flush of the vertices before it); anything else, or any tile
+// without a known page, is drawn in the order given.
+#define TILE_BATCH_MAX 512
+static RoomTile* gTileBatch[TILE_BATCH_MAX];
+static int32_t gTileBatchKey[TILE_BATCH_MAX];
+
+static void drawTileBatch(Renderer* renderer, int32_t count, float offsetX, float offsetY) {
+    bool grouped = renderer->vtable->tileBatchKey != nullptr && count >= 3;
+    if (grouped) {
+        float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+        repeat(count, i) {
+            gTileBatchKey[i] = renderer->vtable->tileBatchKey(renderer, gTileBatch[i]);
+            float x0, y0, x1, y1;
+            tileExtent(gTileBatch[i], &x0, &y0, &x1, &y1);
+            if (gTileBatchKey[i] < 0 || !(x1 > x0) || !(y1 > y0)) { grouped = false; break; }
+            if (x0 < minX) minX = x0;
+            if (y0 < minY) minY = y0;
+            if (x1 > maxX) maxX = x1;
+            if (y1 > maxY) maxY = y1;
+        }
+        // No two tiles may share a cell of an 8 pixel grid (so none overlaps another).
+        enum { CELLS_X = 128, CELLS_Y = 96 };
+        static uint32_t occupied[CELLS_X * CELLS_Y / 32];
+        if (grouped && ((maxX - minX) >= (float) (CELLS_X * 8 - 8) || (maxY - minY) >= (float) (CELLS_Y * 8 - 8))) grouped = false;
+        if (grouped) {
+            memset(occupied, 0, sizeof(occupied));
+            repeat(count, i) {
+                float x0, y0, x1, y1;
+                tileExtent(gTileBatch[i], &x0, &y0, &x1, &y1);
+                int32_t cx0 = (int32_t) ((x0 - minX) / 8.0f), cx1 = (int32_t) ((x1 - minX - 0.01f) / 8.0f);
+                int32_t cy0 = (int32_t) ((y0 - minY) / 8.0f), cy1 = (int32_t) ((y1 - minY - 0.01f) / 8.0f);
+                for (int32_t cy = cy0; cy <= cy1 && grouped; cy++) {
+                    for (int32_t cx = cx0; cx <= cx1; cx++) {
+                        int32_t c = cy * CELLS_X + cx;
+                        if (occupied[c >> 5] & (1u << (c & 31))) { grouped = false; break; }
+                        occupied[c >> 5] |= 1u << (c & 31);
+                    }
+                }
+                if (!grouped) break;
+            }
+        }
+    }
+    if (!grouped) {
+        repeat(count, i) Renderer_drawTile(renderer, gTileBatch[i], offsetX, offsetY);
+        return;
+    }
+    repeat(count, i) {
+        int32_t key = gTileBatchKey[i];
+        if (key < 0) continue; // drawn with its page's group already
+        repeat(count - i, j) {
+            if (gTileBatchKey[i + j] != key) continue;
+            Renderer_drawTile(renderer, gTileBatch[i + j], offsetX, offsetY);
+            gTileBatchKey[i + j] = -1;
+        }
+    }
+}
+
 // Draws the tiles in view of the run that starts at cachedDrawables[pos] and returns how many drawables that run
 // covers, or 0 when it can't be culled here (the tiles then go one by one).
 static int32_t drawTileRunCulled(Runner* runner, Room* room, int32_t pos, float offsetX, float offsetY) {
@@ -1037,6 +1100,7 @@ static int32_t drawTileRunCulled(Runner* runner, Room* room, int32_t pos, float 
             }
         }
         // In draw order.
+        int32_t batched = 0;
         int32_t words = (run->count + 31) / 32;
         repeat(words, w) {
             uint32_t bits = run->visibleBits[w];
@@ -1045,9 +1109,15 @@ static int32_t drawTileRunCulled(Runner* runner, Room* room, int32_t pos, float 
             for (int32_t b = 0; bits != 0; b++, bits >>= 1) {
                 if ((bits & 1u) == 0) continue;
                 RoomTile* tile = &room->tiles[fixed[run->start + (int32_t) w * 32 + b].tileIndex];
-                Renderer_drawTile(renderer, tile, offsetX, offsetY);
+                if (batched == TILE_BATCH_MAX) {
+                    // More than the batch holds: what is gathered goes out first, in order, and so does the rest.
+                    repeat(batched, i) Renderer_drawTile(renderer, gTileBatch[i], offsetX, offsetY);
+                    batched = 0;
+                }
+                gTileBatch[batched++] = tile;
             }
         }
+        if (batched > 0) drawTileBatch(renderer, batched, offsetX, offsetY);
     }
 #ifdef N3DS_FRAME_PROFILER
     N3DSZone_exit(&zone);
@@ -1194,10 +1264,21 @@ void Runner_draw(Runner* runner) {
     rebuildDrawableCacheIfDirty(runner);
     int32_t drawableCount = (int32_t) arrlen(runner->cachedDrawables);
 
-    // Draw non-foreground backgrounds (behind everything)
-    if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0))
-        drawGMS1Backgrounds(runner, false);
+    // Stereoscopic 3D: the depth of each drawable goes to the renderer, which may put far ones behind the screen.
+    Renderer* stereoRenderer = runner->renderer;
+    if (stereoRenderer != nullptr && stereoRenderer->viewDrawBegin != nullptr) stereoRenderer->viewDrawBegin(stereoRenderer);
 
+    // Draw non-foreground backgrounds (behind everything)
+    if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0)) {
+        if (stereoRenderer != nullptr) {
+            stereoRenderer->stereoDepthValid = true;
+            stereoRenderer->stereoDepth = INT32_MAX;
+        }
+        drawGMS1Backgrounds(runner, false);
+        if (stereoRenderer != nullptr) stereoRenderer->stereoDepthValid = false;
+    }
+
+    RUNNER_FILL_LABEL(N3DS_FILL_DRAW_BEGIN_END);
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_BEGIN);
 
     // Draw interleaved tiles and instances
@@ -1254,8 +1335,14 @@ void Runner_draw(Runner* runner) {
 
         Drawable* d = &runner->cachedDrawables[i++];
         lastProcessedDrawKey = drawableKey(d);
+        if (stereoRenderer != nullptr) {
+            stereoRenderer->stereoDepthValid = true;
+            stereoRenderer->stereoDepth = d->depth;
+        }
 
         if (d->type != DRAWABLE_TILE) tileLayerCached = false;
+        if (d->type == DRAWABLE_TILE) RUNNER_FILL_LABEL(N3DS_FILL_TILES(d->depth));
+        else if (d->type == DRAWABLE_INSTANCE) RUNNER_FILL_LABEL(d->instance->objectIndex);
         if (d->type == DRAWABLE_TILE) {
             if (runner->renderer != nullptr) {
                 RoomTile* tile = &room->tiles[d->tileIndex];
@@ -1487,10 +1574,17 @@ void Runner_draw(Runner* runner) {
         }
     }
 
+    if (stereoRenderer != nullptr) stereoRenderer->stereoDepthValid = false;
+
+    RUNNER_FILL_LABEL(N3DS_FILL_DRAW_BEGIN_END);
     fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_END);
 
     // Draw foreground backgrounds (in front of instances, behind GUI)
     drawGMS1Backgrounds(runner, true);
+
+    RUNNER_FILL_LABEL(N3DS_FILL_STEREO);
+    if (stereoRenderer != nullptr && stereoRenderer->viewDrawEnd != nullptr) stereoRenderer->viewDrawEnd(stereoRenderer);
+    RUNNER_FILL_LABEL(N3DS_FILL_NONE);
 }
 
 // Open a GUI-space draw pass and remember its parameters so surface_reset_target can restore the GUI target + projection when the surface stack pops back to empty mid-pass.
@@ -1646,7 +1740,7 @@ void Runner_drawViews(Runner* runner, int32_t gameW, int32_t gameH, bool debugSh
 
                 Runner_surfaceSetTarget(runner, view->surfaceId);
 
-                if (runner->drawBackgroundColor)
+                if (runner->drawBackgroundColor && !runner->backBackgroundsCovered)
                     renderer->vtable->clearScreen(renderer, runner->currentRoom->backgroundColor, 1.0f);
 
                 runner->viewCurrent = (int32_t) vi;
@@ -3931,6 +4025,10 @@ static void dispatchCollisionEvents(Runner* runner) {
                 int32_t snapEnd = (int32_t) arrlen(runner->instanceSnapshots);
 
                 for (int32_t snapIdx = snapBase; snapEnd > snapIdx; snapIdx++) {
+                    // Self destroyed (or deactivated) by an earlier collision this step: no more of its collisions. AM2R's
+                    // water drops (oWaterDrop) respawn and destroy themselves on oSolid; one touching two solids made
+                    // two new drops, and rm_a0h04's drops multiplied until the game crawled.
+                    if (!self->active) break;
                     Instance* other = runner->instanceSnapshots[snapIdx];
                     if (!other->active) continue;
                     if (other == self) continue;

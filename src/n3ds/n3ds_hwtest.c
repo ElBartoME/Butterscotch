@@ -9,6 +9,8 @@
 
 #include "n3ds_am2r_native.h"
 #include "n3ds_gml.h"
+#include "n3ds_input.h"
+#include "../log.h"
 #include "n3ds_renderer.h"
 #include "n3ds_screen.h"
 #ifdef N3DS_ENABLE_AUDIO
@@ -229,6 +231,16 @@ static void N3DSHwtest_next(void) {
             N3DSAm2rNative_setClusterSize(x);
         } else if (sscanf(line, "natives %d", &x) == 1) {
             N3DSAm2rNative_setEnabled(x != 0);
+        } else if (sscanf(line, "slider %lf", &value) == 1) {
+            N3DSInput_setSliderOverride((float) value / 100.0f);
+        } else if (sscanf(line, "vram %47s", word) == 1 && gHw.runner != NULL) {
+            N3DSStereoVramStats v = N3DSRenderer_takeStereoVramStats();
+            char out[160];
+            snprintf(out, sizeof(out), "hwtest: vram %s 3dframes=%lu flat=%lu right16=%lu minfree=%ldKB", word, (unsigned long) v.frames,
+                (unsigned long) v.flat, (unsigned long) v.lowColour, v.frames > 0 ? (long) v.minFreeKb : -1L);
+            hwtLog(out);
+            logInfo("%s\n", out); // log.txt too: a sweep over many rooms outruns the link's log
+            N3DSRenderer_logVramState(gHw.runner->renderer, word);
         } else if (strcmp(line, "profile") == 0) {
             gHw.profile = true;
         } else if (sscanf(line, "god %d", &x) == 1) {
@@ -285,6 +297,7 @@ void N3DSHwtest_shotPoint(void) {
 }
 
 void N3DSHwtest_measure(void) {
+    if (gHw.runner != NULL) N3DSRenderer_noteStereoVram(gHw.runner->renderer);
     u32 size = 0, offset = 0;
     GPUCMD_GetBuffer(NULL, &size, &offset);
     gHw.cmdSize = size;

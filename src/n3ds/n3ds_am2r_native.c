@@ -2,10 +2,12 @@
 
 #include "n3ds_gml.h"
 #include "n3ds_mapbatch.h"
+#include "n3ds_renderer.h"
 
 #include "../instance.h"
 #include "../int_rvalue_hashmap.h"
 #include "../log.h"
+#include "../renderer.h"
 #include "../runner.h"
 #include "../utils.h"
 #include "../vm.h"
@@ -47,6 +49,17 @@ static struct {
         surfaceSetTarget, surfaceResetTarget, drawClear, drawRectangle, drawBackgroundExt;
     // Objects.
     int32_t objSolid, objControl, objCharacter;
+    // The HUD surface's drawing, put off until the frame is open (see the "Deferred HUD" section).
+    BuiltinFunc drawClearAlpha;
+    struct { int32_t funcIndex; void* original; void* hook; } guiHooks[4];
+    int32_t samusCode; // draw_character_to_surface: Samus drawn to her own surface in End Step, held back the same way
+    bool samusPending;
+    int32_t samusInstanceId;
+    int32_t guiHookCount;
+    int32_t guiState; // 0 none, 1 collecting oControl's surface_set_target .. surface_reset_target, 2 ready to draw
+    int32_t guiSurface, guiControlId;
+    GMLReal guiClearColour, guiClearAlpha;
+    bool guiDraw;
 } N;
 
 // ===[ Variables ]===
@@ -473,6 +486,95 @@ static RValue native_draw_gui_map(VMContext* ctx, RValue* args, int32_t argCount
 #include "n3ds_am2r_native_hud.inc"
 #include "n3ds_am2r_native_fx.inc"
 
+// ===[ Deferred HUD ]===
+// oControl's Step event draws the HUD into its own surface (surface_set_target, draw_clear_alpha, draw_gui,
+// surface_reset_target). Drawing needs the GPU frame open, and opening it waits for the previous frame's GPU work, so
+// this first call of the step made the CPU wait there with the rest of the step still to run. While the frame is
+// closed these four calls are held back and the main loop plays them after the step (N3DSAm2rNative_flushGui), by
+// which time the frame is open anyway; the step's game logic then runs while the GPU is still busy. The HUD is built
+// from the state at the end of the step instead of the middle of it.
+static bool drawGuiMatches(void);
+static bool guiCanDefer(void) {
+    return N.enabled && drawGuiMatches() && !N3DSRenderer_frameIsOpen();
+}
+
+static RValue guiHook_surfaceSetTarget(VMContext* ctx, RValue* args, int32_t argCount) {
+    Instance* self = (Instance*) ctx->currentInstance;
+    double gui = -1.0;
+    if (argCount == 1 && self != NULL && self->objectIndex == N.objControl && guiCanDefer() &&
+        N3DSGml_getVar(self, "gui_surface", &gui) && (int32_t) RValue_toReal(args[0]) == (int32_t) gui) {
+        N.guiState = 1; // a still-pending earlier step's HUD (frameskip) is replaced
+        N.guiSurface = (int32_t) gui;
+        N.guiControlId = self->instanceId;
+        N.guiClearColour = 0.0;
+        N.guiClearAlpha = 0.0;
+        N.guiDraw = false;
+        return R(1.0);
+    }
+    return N.surfaceSetTarget(ctx, args, argCount);
+}
+
+static RValue guiHook_drawClearAlpha(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (N.guiState == 1 && argCount >= 2) {
+        N.guiClearColour = RValue_toReal(args[0]);
+        N.guiClearAlpha = RValue_toReal(args[1]);
+        return RValue_makeUndefined();
+    }
+    return N.drawClearAlpha(ctx, args, argCount);
+}
+
+static RValue guiHook_surfaceResetTarget(VMContext* ctx, RValue* args, int32_t argCount) {
+    if (N.guiState == 1) {
+        N.guiState = 2;
+        return R(1.0);
+    }
+    return N.surfaceResetTarget(ctx, args, argCount);
+}
+
+static RValue guiHook_drawCharacterToSurface(VMContext* ctx, RValue* args, int32_t argCount) {
+    Instance* self = (Instance*) ctx->currentInstance;
+    if (self != NULL && guiCanDefer()) {
+        N.samusPending = true;
+        N.samusInstanceId = self->instanceId;
+        return RValue_makeUndefined();
+    }
+    return VM_callCodeIndex(ctx, N.samusCode, args, argCount);
+}
+
+static void flushSamus(void) {
+    if (!N.samusPending) return;
+    N.samusPending = false;
+    Instance* inst = N3DSGml_instanceById(N.samusInstanceId);
+    if (inst == NULL) return;
+    void* savedInstance = N.vm->currentInstance;
+    N.vm->currentInstance = inst;
+    RValue r = VM_callCodeIndex(N.vm, N.samusCode, NULL, 0);
+    RValue_free(&r);
+    N.vm->currentInstance = savedInstance;
+}
+
+void N3DSAm2rNative_flushGui(void) {
+    flushSamus();
+    if (N.guiState == 0) return;
+    int32_t state = N.guiState;
+    N.guiState = 0;
+    if (state != 2 || !N.initialised) return; // an unfinished set (the step stopped inside it): dropped
+    Instance* control = N3DSGml_instanceById(N.guiControlId);
+    if (control == NULL || N.runner->renderer == NULL || !Renderer_surfaceExists(N.runner->renderer, N.guiSurface)) return;
+    void* savedInstance = N.vm->currentInstance;
+    N.vm->currentInstance = control;
+    RValue target = R((GMLReal) N.guiSurface);
+    callVoid(N.surfaceSetTarget, &target, 1);
+    RValue clear[2] = { R(N.guiClearColour), R(N.guiClearAlpha) };
+    callVoid(N.drawClearAlpha, clear, 2);
+    if (N.guiDraw) {
+        RValue r = native_draw_gui(N.vm, NULL, 0);
+        RValue_free(&r);
+    }
+    callVoid(N.surfaceResetTarget, NULL, 0);
+    N.vm->currentInstance = savedInstance;
+}
+
 // ===[ Events ]===
 
 // oA6Dust Draw: draw_sprite_ext(sprite_index, -1, x, y, image_xscale, image_yscale, 0, -1, image_alpha - random(0.5))
@@ -551,8 +653,14 @@ static NativeEntry gEntries[] = {
     { "gml_Object_oFXTrail_Draw_0", NULL, native_oFXTrail_Draw_0, 0, -1, false },
     { "gml_Object_oErisSegment_Draw_0", NULL, native_oErisSegment_Draw_0, 0, -1, false },
     { "gml_Object_oWaterFXV2_Draw_0", NULL, native_oWaterFXV2_Draw_0, 0, -1, false },
+    { "gml_Object_oWater_Draw_0", NULL, native_oWater_Draw_0, 0, -1, false },
+    { "gml_Object_oBackground_Draw_0", NULL, native_oBackground_Draw_0, 0, -1, false },
 };
 #define N_ENTRIES ((int32_t) (sizeof(gEntries) / sizeof(gEntries[0])))
+
+static bool drawGuiMatches(void) {
+    return gEntries[12].matches;
+}
 
 // The bytecode each native was written from (AM2R 1.5.5).
 #include "n3ds_am2r_native_hashes.h"
@@ -585,6 +693,13 @@ static void install(bool on) {
         N.vm->funcCallCache[N.hooks[k].funcIndex].builtin = on || alwaysOn(e) ? (void*) e->script : N.hooks[k].original;
     }
     N.runner->nativeEventCode = on ? N.events : NULL;
+    for (int32_t k = 0; k < N.guiHookCount; k++) {
+        N.vm->funcCallCache[N.guiHooks[k].funcIndex].builtin = on ? N.guiHooks[k].hook : N.guiHooks[k].original;
+    }
+    if (!on) {
+        N.guiState = 0;
+        N.samusPending = false;
+    }
 }
 
 void N3DSAm2rNative_init(Runner* runner) {
@@ -612,6 +727,7 @@ void N3DSAm2rNative_init(Runner* runner) {
     N.drawClear = builtin("draw_clear");
     N.drawRectangle = builtin("draw_rectangle");
     N.drawBackgroundExt = builtin("draw_background_ext");
+    N.drawClearAlpha = builtin("draw_clear_alpha");
     N.objCharacter = N3DSGml_objectIndex("oCharacter");
     gObjLight = N3DSGml_objectIndex("oLight");
     gObjBeam = N3DSGml_objectIndex("oBeam");
@@ -661,7 +777,7 @@ void N3DSAm2rNative_init(Runner* runner) {
     Var* vars[] = { &v_lb, &v_tb, &v_rb, &v_bb, &v_collisionBoundsOffsetLeftX, &v_collisionBoundsOffsetTopY,
         &v_collisionBoundsOffsetRightX, &v_collisionBoundsOffsetBottomY, &v_i, &v_w1, &v_h1, &v_w2, &v_h2, &v_flipx,
         &v_facing, &v_frozen, &v_frozenspr, &v_myspr, &v_flashing, &v_freezetime, &v_fxtimer, &v_malpha, &v_moffx,
-        &v_moffy, &v_markfr, &v_mapmarker, &v_guifont1, &v_guifont1a, &v_guifont2, &v_missiles, &v_smissiles, &v_pbombs, &v_classicmode, &v_opshowhud, &v_etanks, &v_playerhealth, &v_maxmissiles, &v_opmslstyle, &v_currentweapon, &v_maxsmissiles, &v_maxpbombs, &v_ophudshowmap, &v_ophudshowmetrcount, &v_mod_etankhealthmult, &v_hudflash, &v_hudflashfx, &v_widescreen_space, &v_state, &v_sjball, &v_armmsl, &v_xoff, &v_etankxoff, &v_monstersarea, &v_monstersleft, &v_widescreen, &v_surf, &v_scale, &v_flying_sprite, &v_yy, &v_xtype };
+        &v_moffy, &v_markfr, &v_mapmarker, &v_guifont1, &v_guifont1a, &v_guifont2, &v_missiles, &v_smissiles, &v_pbombs, &v_classicmode, &v_opshowhud, &v_etanks, &v_playerhealth, &v_maxmissiles, &v_opmslstyle, &v_currentweapon, &v_maxsmissiles, &v_maxpbombs, &v_ophudshowmap, &v_ophudshowmetrcount, &v_mod_etankhealthmult, &v_hudflash, &v_hudflashfx, &v_widescreen_space, &v_state, &v_sjball, &v_armmsl, &v_xoff, &v_etankxoff, &v_monstersarea, &v_monstersleft, &v_widescreen, &v_surf, &v_scale, &v_flying_sprite, &v_yy, &v_xtype, &v_yoffset, &v_xoffset, &v_bg, &v_spr_alpha };
     for (size_t k = 0; k < sizeof(vars) / sizeof(vars[0]); k++) resolveVar(vars[k]);
     for (int32_t k = 1; k <= 15; k++) {
         snprintf(gMapVarNames[k], sizeof(gMapVarNames[k]), "m%d", (int) k);
@@ -719,6 +835,27 @@ void N3DSAm2rNative_init(Runner* runner) {
         for (ptrdiff_t k = arrlen(N.hooks) - 1; k >= 0; k--) {
             if (N.hooks[k].entry == 12) arrdel(N.hooks, k);
         }
+    }
+    if (N.drawClearAlpha != NULL && N.surfaceSetTarget != NULL && N.surfaceResetTarget != NULL) {
+        N.samusCode = N3DSGml_scriptIndex("draw_character_to_surface");
+        static const struct { const char* name; void* hook; } kGui[4] = {
+            { "surface_set_target", (void*) guiHook_surfaceSetTarget },
+            { "draw_clear_alpha", (void*) guiHook_drawClearAlpha },
+            { "surface_reset_target", (void*) guiHook_surfaceResetTarget },
+            { "draw_character_to_surface", (void*) guiHook_drawCharacterToSurface },
+        };
+        for (int32_t g = 0; g < 4; g++) {
+            for (uint32_t f = 0; f < N.vm->funcCallCacheCount; f++) {
+                const char* fname = runner->dataWin->func.functions[f].name;
+                if (fname == NULL || strcmp(fname, kGui[g].name) != 0) continue;
+                N.guiHooks[N.guiHookCount].funcIndex = (int32_t) f;
+                N.guiHooks[N.guiHookCount].original = N.vm->funcCallCache[f].builtin;
+                N.guiHooks[N.guiHookCount].hook = kGui[g].hook;
+                N.guiHookCount++;
+                break;
+            }
+        }
+        if (N.guiHookCount != 4 || N.samusCode < 0) N.guiHookCount = 0; // all or none
     }
     N.initialised = true;
     logInfo("AM2R natives: %ld of %ld match this game\n", (long) N.available, (long) N_ENTRIES);

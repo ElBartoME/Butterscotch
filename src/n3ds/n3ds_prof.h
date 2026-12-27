@@ -59,6 +59,10 @@ typedef enum {
     N3DS_ZONE_GPU_FLUSH,     // citro2d batch submissions
     N3DS_ZONE_PAGE_LOAD,     // atlas page / sprite sheet loads and uploads
     N3DS_ZONE_FRAME_WAIT,    // C3D_FrameBegin: the previous frame's GPU work and the vblank
+    N3DS_ZONE_INPUT,         // input scan, pause screen, live map and stereo preparation before the step
+    N3DS_ZONE_AUDIO,         // audio system update
+    N3DS_ZONE_SUBMIT,        // frame gate, early GPU submit, frame end, read-ahead
+    N3DS_ZONE_GPU_TAIL,      // the CPU waiting at the end of the frame for the GPU to finish drawing
     N3DS_ZONE_COUNT
 } N3DSZone;
 
@@ -88,10 +92,39 @@ static inline void N3DSZone_exit(int* zone) {
 }
 
 #define N3DS_ZONE(zone) int n3dsZone_ __attribute__((cleanup(N3DSZone_exit), unused)) = N3DSZone_enter(zone)
+
+// ===[ Fill counter (n3ds_fill.c) ]===
+// Pixels drawn, by what drew them. A label: an object index (>= 0), a tile depth, a room background, or a zone.
+#define N3DS_FILL_NONE INT32_MIN
+#define N3DS_FILL_MAX 256
+#define N3DS_FILL_ZONE(z) (-1 - (int32_t) (z))                    // -1 .. -32
+#define N3DS_FILL_BACKGROUND(i) (-100 - (int32_t) (i))            // -100 .. -199
+#define N3DS_FILL_TILES(depth) (-1000000 - (int32_t) (depth))     // tile depths up to +-900000
+#define N3DS_FILL_DRAW_BEGIN_END (-200)
+#define N3DS_FILL_STEREO (-201)                                   // the 3D layer's composite and copies
+typedef struct {
+    bool used;
+    int32_t label;
+    double screenPx, offscreenPx;
+    uint32_t draws;
+} N3DSFillEntry;
+extern int32_t gN3DSFillLabel;
+// The counts since the last take, biggest first (at most max entries), then cleared.
+uint32_t N3DSFill_take(N3DSFillEntry* out, uint32_t max, double* screenPx, double* offscreenPx, uint32_t* draws);
+#define N3DS_FILL_LABEL(label) (gN3DSFillLabel = (label))
+// Log every draw (target, rect, texture) of the frames between on and off.
+void N3DSFill_dumpFrame(bool on);
+#include <citro2d.h>
+void N3DSFill_onSceneSize(u32 width, u32 height, bool tilt);
+void N3DSFill_onScissor(float usedW, float usedH);
+void N3DSFill_onImage(C2D_Image img, const C2D_DrawParams* params);
+void N3DSFill_onRect(float x, float y, float w, float h);
+void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float y2);
 // Calls only, for things done thousands of times a frame: reading the clock is a syscall (and Azahar charges 150
 // cycles for each), so timing them would mostly measure the profiler. Their time stays in the enclosing zone.
 #define N3DS_ZONE_COUNT_ONLY(zone) (gN3DSZoneCalls[zone]++)
 #else
+#define N3DS_FILL_LABEL(label) ((void) 0)
 #define N3DS_ZONE(zone) ((void) 0)
 #define N3DS_ZONE_COUNT_ONLY(zone) ((void) 0)
 #endif

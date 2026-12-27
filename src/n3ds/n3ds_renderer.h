@@ -51,13 +51,55 @@ void N3DSRenderer_importReadAhead(Renderer* renderer);
 void N3DSRenderer_frameGate(void);
 void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (comparisons)
 void N3DSRenderer_frameEnd(void);
+// Starts the GPU on the frame so far (it otherwise starts at the frame's end), so it draws while the CPU goes on.
+void N3DSRenderer_submitEarly(void);
+void N3DSRenderer_setEarlyInViews(bool on);
+double N3DSRenderer_frameSpanMs(void);
+uint32_t N3DSRenderer_tickDelta(void);
+// Before a citro3d call that adds a GX command of its own mid-frame (C3D_RenderTargetClear, C2D_TargetClear).
+void N3DSRenderer_beforeGxCommand(void);
+// Before memory the GPU may be reading is freed or rewritten: waits for what has been submitted early.
+void N3DSRenderer_gpuBarrier(void);
+// Every pixel of the texture page item is opaque (known once its page has been loaded; false until then).
+bool N3DSRenderer_isTPAGOpaque(Renderer* renderer, int32_t tpagIndex);
 bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);
+double N3DSRenderer_takeStereoReplayMs(void);
+void N3DSRenderer_takeShown(int which, uint32_t interval[4], uint32_t margin[4]);
 C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* renderer);
+C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getBottomTarget(Renderer* renderer);
 // Deletes surfaces freed during earlier frames. Call outside C3D_FrameBegin/End; all = everything (shutdown).
 void N3DSRenderer_collectGarbage(Renderer* renderer, bool all);
+// Stereoscopic 3D (far layers behind the screen; see n3ds_stereo.inc). Prepare before the frame's step, Finish after
+// its GUI (it draws the right eye; returns whether the frame is in 3D).
+void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift);
+bool N3DSRenderer_stereoEnabled(void);
+void N3DSRenderer_stereoSetEnabled(bool enabled);
+void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
+// The top screen's overlays (the pause screen's frozen frame, the FPS counter, ...) in 3D: draw them again between
+// these when begin says so. frozen: the frozen frame is shown.
+bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);
+void N3DSRenderer_endRightEyeOverlay(Renderer* renderer, bool frozen);
+#ifdef N3DS_HWTEST
+// 3D frames since the last call with a surface shown flat / with a 16-bit right-eye copy of a 32-bit surface, and the
+// least free VRAM (KB) at a frame's end.
+typedef struct { uint32_t frames, flat, lowColour, minFreeKb; } N3DSStereoVramStats;
+N3DSStereoVramStats N3DSRenderer_takeStereoVramStats(void);
+void N3DSRenderer_noteStereoVram(Renderer* renderer); // once per frame
+#endif
+#if defined(N3DS_FRAME_PROFILER) || defined(N3DS_HWTEST)
+void N3DSRenderer_logVramState(Renderer* renderer, const char* tag);
+#endif
+void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug monitor
+// Views drawn into a surface nothing reads are not drawn (their Draw events still run); on by default.
+void N3DSRenderer_setSkipHiddenViews(bool on);
+void N3DSRenderer_stereoPrepare(Renderer* renderer, bool gameOnTop);
+bool N3DSRenderer_stereoFinish(Renderer* renderer);
+void N3DSRenderer_holdTopPicture(Renderer* renderer);
+void N3DSRenderer_captureHoldPicture(Renderer* renderer);
+void N3DSRenderer_holdKeepPicture(bool on);
 void N3DSRenderer_logDiag(Renderer* renderer);
 // Stretch the game to the whole top screen (else integer scale, centred).
 void N3DSRenderer_setStretchToScreen(Renderer* renderer, bool stretch);

@@ -16,6 +16,7 @@
 #include "n3ds_cached_file_system.h"
 #include "n3ds_input.h"
 #include "n3ds_am2r.h"
+#include "n3ds_am2r_native.h"
 #include "n3ds_hwtest.h"
 #include "n3ds_livemap.h"
 #include "n3ds_pause.h"
@@ -81,12 +82,73 @@ static const char* const gN3DSZoneNames[N3DS_ZONE_COUNT] = {
     "step (GML, collisions)", "frame start", "views (GML draw, layers)", "post (game -> screen)", "draw GUI (GML)",
     "overlays (map, monitor)", "room change", "after frame (gc, files)", "sprites", "sprite parts", "sprite pos",
     "tiles", "tiled", "text", "shapes", "surface draws", "surface targets", "view setup", "blend/alpha state",
-    "GPU flushes", "texture loads", "frame wait (GPU, vblank)",
+    "GPU flushes", "texture loads", "frame wait (GPU, vblank)", "input/pause/stereo prep", "audio update",
+    "GPU submit (gate, early, end)", "GPU tail (CPU waits for GPU)",
 };
 
 // The frame profiler's per-room report: each zone's exclusive time per frame, biggest first, then the GML profile.
-static void N3DS_logRoomProfile(const char* roomName, uint32_t frames, double gpuMs, VMContext* vm) {
+static void N3DS_logFill(uint32_t frames, DataWin* dataWin) {
+    N3DSFillEntry top[24];
+    double screenPx, offscreenPx;
+    uint32_t draws;
+    uint32_t n = N3DSFill_take(top, 24, &screenPx, &offscreenPx, &draws);
+    double f = (double) frames;
+    // One full top screen is 96 kpx (400x240).
+    logInfo("Fill: %.0f kpx/frame on screen + %.0f kpx into surfaces (%.1f + %.1f top screens), %.0f draws/frame; by source:\n",
+        screenPx / f / 1000.0, offscreenPx / f / 1000.0, screenPx / f / 96000.0, offscreenPx / f / 96000.0, (double) draws / f);
+    for (uint32_t i = 0; i < n; i++) {
+        char name[64];
+        int32_t label = top[i].label;
+        if (label >= 0) {
+            snprintf(name, sizeof(name), "%s", dataWin != NULL && (uint32_t) label < dataWin->objt.count ? dataWin->objt.objects[label].name : "object?");
+        } else if (label <= -1000 && label != N3DS_FILL_NONE) {
+            snprintf(name, sizeof(name), "tiles depth %ld", (long) (-1000000 - label));
+        } else if (label <= -100 && label > -200) {
+            snprintf(name, sizeof(name), "room background %ld", (long) (-100 - label));
+        } else if (label == N3DS_FILL_DRAW_BEGIN_END) {
+            snprintf(name, sizeof(name), "draw begin/end events");
+        } else if (label == N3DS_FILL_STEREO) {
+            snprintf(name, sizeof(name), "3D (layer composite, copies)");
+        } else if (label < 0 && label >= -N3DS_ZONE_COUNT) {
+            snprintf(name, sizeof(name), "[%s]", gN3DSZoneNames[-1 - label]);
+        } else {
+            snprintf(name, sizeof(name), "label %ld", (long) label);
+        }
+        double total = (top[i].screenPx + top[i].offscreenPx) / f;
+        if (total < 500.0 && i >= 8) break;
+        logInfo("Fill:   %6.1f kpx  (%5.1f screen, %5.1f surfaces)  %5.1f draws  %s\n", total / 1000.0,
+            top[i].screenPx / f / 1000.0, top[i].offscreenPx / f / 1000.0, (double) top[i].draws / f, name);
+    }
+}
+
+// The instances there are now, by object (most first; active ones in brackets).
+static void N3DS_logInstanceCounts(Runner* runner) {
+    if (runner == NULL || runner->dataWin == NULL) return;
+    uint32_t objects = runner->dataWin->objt.count;
+    uint32_t* counts = (uint32_t*) calloc(objects * 2u + 1u, sizeof(uint32_t));
+    if (counts == NULL) return;
+    int32_t total = (int32_t) arrlen(runner->instances);
+    for (int32_t i = 0; i < total; i++) {
+        Instance* inst = runner->instances[i];
+        if (inst->objectIndex < 0 || (uint32_t) inst->objectIndex >= objects) continue;
+        counts[inst->objectIndex]++;
+        if (inst->active) counts[objects + (uint32_t) inst->objectIndex]++;
+    }
+    logInfo("Instances: %ld in all; most:\n", (long) total);
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0, bestCount = 0;
+        for (uint32_t o = 0; o < objects; o++) if (counts[o] > bestCount) { bestCount = counts[o]; best = o; }
+        if (bestCount == 0) break;
+        logInfo("Instances:   %5lu (%lu active) %s\n", (unsigned long) bestCount, (unsigned long) counts[objects + best],
+            runner->dataWin->objt.objects[best].name);
+        counts[best] = 0;
+    }
+    free(counts);
+}
+
+static void N3DS_logRoomProfile(const char* roomName, uint32_t frames, double gpuMs, VMContext* vm, DataWin* dataWin) {
     if (frames == 0) return;
+    N3DS_logFill(frames, dataWin);
     int order[N3DS_ZONE_COUNT];
     for (int i = 0; i < N3DS_ZONE_COUNT; i++) order[i] = i;
     for (int i = 1; i < N3DS_ZONE_COUNT; i++) {
@@ -209,7 +271,10 @@ static void N3DSDebugMonitor_tickFrame(N3DSDebugMonitor* monitor, const double* 
 }
 
 // On the bottom screen, or on the top one while the bottom one shows the game's pause screen.
-static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Renderer* renderer, bool onTop) {
+static void N3DSDebugMonitor_drawLaidOut(N3DSDebugMonitor* monitor, Renderer* renderer, bool onTop);
+
+// again: the right eye's copy of this frame's monitor (the text laid out for the left eye, so both eyes match).
+static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Renderer* renderer, bool onTop, bool again) {
 #ifdef N3DS_DISABLE_BOTTOM_SCREEN
     (void) monitor;
     (void) runner;
@@ -217,6 +282,10 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
     return;
 #endif
     if (monitor == NULL || runner == NULL || renderer == NULL || monitor->textBuf == NULL) return;
+    if (again && monitor->laidOut) {
+        N3DSDebugMonitor_drawLaidOut(monitor, renderer, onTop);
+        return;
+    }
 
     const char* roomName = "(none)";
     if (runner->currentRoom != NULL && runner->currentRoom->name != NULL && runner->currentRoom->name[0] != '\0') {
@@ -237,34 +306,20 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
     N3DS_formatDebugSize(linearFree, sizeof(linearFree), linearSpaceFree());
 
     const double* t = monitor->displayed;
-    char fpsLine[96], timeLine[96], sliceLine[96], vramLine[96], ramLine[96], unimplLine[64], roomLine[96];
+    char fpsLine[96], timeLine[96], sliceLine[96], vramLine[96], ramLine[96], unimplLine[144], roomLine[96];
     snprintf(fpsLine, sizeof(fpsLine), "FPS %.1f  %.1fms  max %.0f", monitor->displayedFps, t[N3DS_FT_FRAME], monitor->displayedMaxFrameMs);
     snprintf(timeLine, sizeof(timeLine), "S %.1f  W %.1f  D %.1f  P %.1f", t[N3DS_FT_STEP], t[N3DS_FT_WAIT], t[N3DS_FT_DRAW], t[N3DS_FT_PREWARM]);
     snprintf(sliceLine, sizeof(sliceLine), "IO %.1f  TX %.1f  FS %.1f  AU %.1f", t[N3DS_FT_IO], t[N3DS_FT_TEX], t[N3DS_FT_FS], t[N3DS_FT_AUDIO]);
     snprintf(vramLine, sizeof(vramLine), "VRAM %s/%s  AT %lu", vramUsed, vramTotal, (unsigned long) atlasPageCount);
     snprintf(ramLine, sizeof(ramLine), "RAM %s/%s  L %s", heapUsed, heapTotal, linearFree);
-    snprintf(unimplLine, sizeof(unimplLine), "UNIMPL %lu", (unsigned long) N3DS_unimplCount());
+    char stereoStatus[112];
+    N3DSRenderer_stereoStatus(stereoStatus, sizeof(stereoStatus));
+    snprintf(unimplLine, sizeof(unimplLine), "U%lu G %.1f %s", (unsigned long) N3DS_unimplCount(), N3DSRenderer_frameGpuMs(), stereoStatus);
     snprintf(roomLine, sizeof(roomLine), "R %.28s", roomName);
-
-    N3DSRenderer_beginScreenOverlay(renderer, onTop);
-    const float boxX = onTop ? 172.0f : 92.0f;
-    const float boxY = 8.0f;
-    const float boxW = 220.0f;
-    const float boxH = 127.0f;
-    const float textX = boxX + 7.0f;
-    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, boxH, C2D_Color32(8, 10, 16, 218));
-    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, 2.0f, C2D_Color32(77, 118, 255, 245));
-    C2D_DrawRectSolid(boxX, boxY + boxH - 1.0f, N3DS_OVERLAY_DEPTH, boxW, 1.0f, C2D_Color32(32, 46, 78, 230));
     // System-font text, one quad per character (the old per-pixel bitmap font cost ~2000 quads a frame, half of
     // citro2d's per-frame object budget).
     const char* lines[N3DS_MONITOR_LINES] = { "DBG", fpsLine, timeLine, sliceLine, vramLine, ramLine, unimplLine, roomLine };
-    const float xs[N3DS_MONITOR_LINES] = { textX, boxX + 42.0f, textX, textX, textX, textX, textX, textX };
-    const float ys[N3DS_MONITOR_LINES] = { 5.0f, 5.0f, 22.0f, 39.0f, 56.0f, 73.0f, 90.0f, 107.0f };
-    const u32 colors[N3DS_MONITOR_LINES] = {
-        C2D_Color32(255, 255, 255, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
-        C2D_Color32(146, 188, 236, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
-        C2D_Color32(255, 196, 196, 255), C2D_Color32(255, 230, 163, 255),
-    };
+
     bool changed = !monitor->laidOut;
     repeat(N3DS_MONITOR_LINES, i) {
         if (strcmp(monitor->lines[i], lines[i]) != 0) changed = true;
@@ -278,6 +333,26 @@ static void N3DSDebugMonitor_draw(N3DSDebugMonitor* monitor, Runner* runner, Ren
         }
         monitor->laidOut = true;
     }
+    N3DSDebugMonitor_drawLaidOut(monitor, renderer, onTop);
+}
+
+static void N3DSDebugMonitor_drawLaidOut(N3DSDebugMonitor* monitor, Renderer* renderer, bool onTop) {
+    N3DSRenderer_beginScreenOverlay(renderer, onTop);
+    const float boxX = onTop ? 172.0f : 92.0f;
+    const float boxY = 8.0f;
+    const float boxW = 220.0f;
+    const float boxH = 127.0f;
+    const float textX = boxX + 7.0f;
+    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, boxH, C2D_Color32(8, 10, 16, 218));
+    C2D_DrawRectSolid(boxX, boxY, N3DS_OVERLAY_DEPTH, boxW, 2.0f, C2D_Color32(77, 118, 255, 245));
+    C2D_DrawRectSolid(boxX, boxY + boxH - 1.0f, N3DS_OVERLAY_DEPTH, boxW, 1.0f, C2D_Color32(32, 46, 78, 230));
+    const float xs[N3DS_MONITOR_LINES] = { textX, boxX + 42.0f, textX, textX, textX, textX, textX, textX };
+    const float ys[N3DS_MONITOR_LINES] = { 5.0f, 5.0f, 22.0f, 39.0f, 56.0f, 73.0f, 90.0f, 107.0f };
+    const u32 colors[N3DS_MONITOR_LINES] = {
+        C2D_Color32(255, 255, 255, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
+        C2D_Color32(146, 188, 236, 255), C2D_Color32(196, 230, 255, 255), C2D_Color32(196, 230, 255, 255),
+        C2D_Color32(255, 196, 196, 255), C2D_Color32(255, 230, 163, 255),
+    };
     repeat(N3DS_MONITOR_LINES, i) {
         C2D_DrawText(&monitor->texts[i], C2D_WithColor, xs[i], boxY + ys[i], N3DS_OVERLAY_DEPTH, 0.42f, 0.42f, colors[i]);
     }
@@ -516,7 +591,6 @@ bool N3DS_getFrameskip(void) {
 }
 
 static bool gFpsCounter = false;
-
 bool N3DS_getFpsCounter(void) {
     return gFpsCounter;
 }
@@ -811,6 +885,25 @@ int main(int argc, char** argv) {
     N3DSPause_init(runner, renderer);
     N3DSLiveMap_init(runner, renderer);
     N3DSAm2r_init(runner);
+#ifdef ENABLE_VM_TRACING
+    // Profiler builds: sdmc:/3ds/am2r/trace.txt, lines "alarm <object>" / "life <object>" / "call <function>" ("*" for all).
+    {
+        FILE* tf = fopen(N3DS_SD_DIR "trace.txt", "r");
+        if (tf != NULL) {
+            char kind[16], name[96];
+            while (fscanf(tf, "%15s %95s", kind, name) == 2) {
+                if (strcmp(kind, "alarm") == 0) shput(vm->alarmsToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "life") == 0) shput(vm->instanceLifecyclesToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "call") == 0) shput(vm->functionCallsToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "event") == 0) shput(vm->eventsToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "write") == 0) shput(vm->varWritesToBeTraced, strdup(name), true);
+                else if (strcmp(kind, "read") == 0) shput(vm->varReadsToBeTraced, strdup(name), true);
+                logInfo("Trace: %s %s\n", kind, name);
+            }
+            fclose(tf);
+        }
+    }
+#endif
     logInfo("Screen mode: %s\n", N3DS_screenModeName(gScreenMode));
     N3DSFpsCounter fpsCounter = {0};
 #ifdef ENABLE_VM_GML_PROFILER
@@ -839,8 +932,12 @@ int main(int argc, char** argv) {
     u64 lastSlowLogMs = 0;
     struct {
         uint32_t frames;
-        double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs;
+        double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs, replayMs;
+        // Time from one frame's start to the next (the cadence the player sees): buckets and spread.
+        uint32_t interval[5], tick[3], span[5];
+        double intervalSum, intervalSumSq;
     } roomStats = {0};
+    double intervalMs = 0.0;
     double statsMaxFrameMs = 0.0;
 
     while (aptMainLoop() && !runner->shouldExit) {
@@ -859,6 +956,10 @@ int main(int argc, char** argv) {
         }
 
         u64 frameStartTick = svcGetSystemTick();
+#ifdef N3DS_FRAME_PROFILER
+        // One frame of each room in full (FillDump: lines), once it has settled.
+        N3DSFill_dumpFrame(roomStats.frames == 200);
+#endif
         memset(gN3DSProfTicks, 0, sizeof(gN3DSProfTicks));
         gN3DSProfFlushes = 0;
         uint64_t frameStartNow = nowNanos();
@@ -868,8 +969,13 @@ int main(int argc, char** argv) {
         }
         // delta_time is per step.
         runner->deltaTime = (int64_t) (frameStartNow - lastFrameStartTime) / 1000.0 / (double) stepsPerFrame;
+        intervalMs = (double) (frameStartNow - lastFrameStartTime) / 1.0e6;
         lastFrameStartTime = frameStartNow;
 
+#ifdef N3DS_FRAME_PROFILER
+        int inputZone = N3DSZone_enter(N3DS_ZONE_INPUT);
+#endif
+        N3DSRenderer_setEarlyInViews(true);
         RunnerKeyboard_beginFrame(runner->keyboard);
         RunnerGamepad_beginFrame(runner->gamepads);
         RunnerMouse_beginFrame(runner->mouse);
@@ -884,6 +990,11 @@ int main(int argc, char** argv) {
         N3DSLiveMap_beginFrame();
         // Before the step: freezes the top screen when the pause screen opens and turns touches into its presses.
         bool paused = N3DSPause_update();
+        // Stereoscopic 3D for this frame: decided before the step, which may open the frame (and start its recording).
+        N3DSRenderer_stereoPrepare(renderer, !paused && !N3DSPause_isPaused());
+#ifdef N3DS_FRAME_PROFILER
+        N3DSZone_exit(&inputZone);
+#endif
         bool frameOpenBeforeStep = N3DSRenderer_frameIsOpen();
         u64 stepStartTick = svcGetSystemTick();
         {
@@ -904,7 +1015,10 @@ int main(int argc, char** argv) {
         float dt = (float) (runner->deltaTime / 1000000.0);
         if (0.0f > dt) dt = 0.0f;
         if (dt > 0.1f) dt = 0.1f;
-        runner->audioSystem->vtable->update(runner->audioSystem, dt);
+        {
+            N3DS_ZONE(N3DS_ZONE_AUDIO);
+            runner->audioSystem->vtable->update(runner->audioSystem, dt);
+        }
         // The frameskip's other step(s), with their own input; not once a room change is pending (it happens after
         // the frame's drawing, below).
         for (int32_t extra = 1; extra < stepsPerFrame && runner->pendingRoom < 0 && !runner->shouldExit; extra++) {
@@ -921,27 +1035,55 @@ int main(int argc, char** argv) {
             }
             runner->audioSystem->vtable->update(runner->audioSystem, dt);
         }
+        N3DSAm2rNative_flushGui(); // oControl's HUD drawing, held back so that the step could run before the GPU wait
         double stepMs = (double) (svcGetSystemTick() - stepStartTick) * 1000.0 / (double) SYSCLOCK_ARM11;
         bool frameOpenedInStep = !frameOpenBeforeStep && N3DSRenderer_frameIsOpen();
-        N3DSRenderer_frameGate();
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_frameGate();
+        }
         N3DSHwtest_shotPoint();
         double waitMs = N3DSRenderer_frameWaitMs();
         double gpuMs = N3DSRenderer_frameGpuMs();
         if (frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
-        N3DSRenderer_importReadAhead(renderer);
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_importReadAhead(renderer);
+        }
 
         bool roomChanged = runner->currentRoom != lastRoom;
         if (roomChanged) {
+            // Leaving the title screen: its transition draws the title picture flat, so the 3D picture stays until the next room.
+            N3DSRenderer_holdKeepPicture(lastRoom != NULL && runner->currentRoom != NULL && strcmp(lastRoom->name, "titleroom") == 0 &&
+                strcmp(runner->currentRoom->name, "rm_transition") == 0);
             // How the room just left ran, as a whole (the Perf line is per 5 s and mixes rooms).
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;
                 logInfo("Room perf: %s %lu frames, %.1f fps; avg step %.2f + wait %.2f + draw %.2f ms (frame %.2f), worst %.0f ms; "
-                        "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances\n",
+                        "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances; right eye %.2f ms\n",
                     lastRoom->name, (unsigned long) roomStats.frames, n * 1000.0 / (roomStats.frameMs > 0.0 ? roomStats.frameMs : 1.0),
                     roomStats.stepMs / n, roomStats.waitMs / n, roomStats.drawMs / n, roomStats.frameMs / n, roomStats.worstMs,
-                    roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n);
+                    roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n, roomStats.replayMs / n);
+                logInfo("Room tick: %s refreshes per frame: 1: %lu, 2: %lu, 3+: %lu; drawing span (from the gate to the end) under 12 ms: %lu, 12-14: %lu, 14-15.5: %lu, 15.5-16.7: %lu, over 16.7: %lu\n",
+                    lastRoom->name, (unsigned long) roomStats.tick[0], (unsigned long) roomStats.tick[1], (unsigned long) roomStats.tick[2],
+                    (unsigned long) roomStats.span[0], (unsigned long) roomStats.span[1], (unsigned long) roomStats.span[2],
+                    (unsigned long) roomStats.span[3], (unsigned long) roomStats.span[4]);
+                {
+                    double mean = roomStats.intervalSum / n;
+                    double var = roomStats.intervalSumSq / n - mean * mean;
+                    logInfo("Room pace: %s frame-to-frame under 15 ms: %lu, 15-18: %lu, 18-25: %lu, 25-40: %lu, over 40: %lu; mean %.2f ms, spread %.2f ms\n",
+                        lastRoom->name, (unsigned long) roomStats.interval[0], (unsigned long) roomStats.interval[1], (unsigned long) roomStats.interval[2],
+                        (unsigned long) roomStats.interval[3], (unsigned long) roomStats.interval[4], mean, var > 0.0 ? sqrt(var) : 0.0);
+                }
+                {
+                    uint32_t shown[4], margin[4];
+                    N3DSRenderer_takeShown(0, shown, margin);
+                    logInfo("Room shown: %s refreshes between shown frames: 0: %lu, 1: %lu, 2: %lu, 3+: %lu; GPU finished before the refresh that shows it by under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
+                        lastRoom->name, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
+                        (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);
+                }
 #ifdef N3DS_FRAME_PROFILER
-                N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm);
+                N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm, runner->dataWin);
 #endif
             }
             memset(&roomStats, 0, sizeof(roomStats));
@@ -955,6 +1097,9 @@ int main(int argc, char** argv) {
 #endif
             N3DSProf_end(N3DS_PROF_PREWARM, prewarmStart);
             N3DS_logMemory("room start");
+#ifdef N3DS_FRAME_PROFILER
+            N3DSRenderer_logVramState(renderer, "room start");
+#endif
         }
 
         if (!runner->appSurfaceEnabled) {
@@ -1000,12 +1145,18 @@ int main(int argc, char** argv) {
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
+            if (!paused && runner->pendingRoom >= 0) N3DSRenderer_captureHoldPicture(renderer);
             Runner_drawPre(runner, gWindowW, gWindowH);
             Runner_beginFrame(runner, gameW, gameH, gWindowW, gWindowH, gWindowW, gWindowH);
         }
         {
             N3DS_ZONE(N3DS_ZONE_VIEWS);
             Runner_drawViews(runner, gameW, gameH, false);
+        }
+        // The GPU starts on the views while the CPU builds the rest of the frame.
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_submitEarly();
         }
         {
             N3DS_ZONE(N3DS_ZONE_POST);
@@ -1018,6 +1169,13 @@ int main(int argc, char** argv) {
             // AM2R 1.5 draws its HUD in window coordinates (it centres a 426-wide picture in the window itself).
             Runner_drawGUI(runner, gWindowW, gWindowH, ownGameW > 0 ? gWindowW : gameW, ownGameW > 0 ? gWindowH : gameH);
         }
+        {
+            // The right eye (when the frame is in 3D): the frame's drawing played back with far layers moved.
+            N3DS_ZONE(N3DS_ZONE_GUI);
+            N3DSRenderer_stereoFinish(renderer);
+            if (!paused) N3DSRenderer_holdTopPicture(renderer);
+            N3DS_FILL_LABEL(N3DS_FILL_NONE);
+        }
 #ifdef N3DS_DIAG_PATTERN
         if (runner->frameCount % 300 == 5) N3DSRenderer_logDiag(renderer);
 #endif
@@ -1029,8 +1187,20 @@ int main(int argc, char** argv) {
             }
             if (N3DSPause_inPlay() && N3DSLiveMap_available()) N3DSLiveMap_draw();
             else if (N3DSPause_showMapOnBottom()) N3DSRenderer_drawBottomSnapshot(renderer);
-            if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, paused);
+            if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, paused, false);
             if (gFpsCounter) N3DSFpsCounter_draw(&fpsCounter, renderer, debugMonitor.displayedFps);
+            // The same top-screen overlays for the right eye when the top screen is in 3D (the frozen frame and the
+            // debug monitor while paused, the FPS counter).
+            bool topOverlays = paused || gFpsCounter;
+            if (topOverlays && N3DSRenderer_beginRightEyeOverlay(renderer, paused)) {
+                if (paused) {
+                    N3DSRenderer_drawFrozenTop(renderer);
+                    N3DSAm2r_drawPausedBanner(renderer);
+                    if (debugMonitorVisible) N3DSDebugMonitor_draw(&debugMonitor, runner, renderer, true, true);
+                }
+                if (gFpsCounter) N3DSFpsCounter_draw(&fpsCounter, renderer, debugMonitor.displayedFps);
+                N3DSRenderer_endRightEyeOverlay(renderer, paused);
+            }
             renderer->vtable->flush(renderer);
         }
         // After the frame's drawing (all counted as draw): the room change, the renderer's texture collection and the
@@ -1038,12 +1208,22 @@ int main(int argc, char** argv) {
         u64 roomChangeStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_ROOM_CHANGE);
+            bool leftPause = N3DSAm2r_beforeRoomChange();
             Runner_handlePendingRoomChange(runner);
+            // Its next step centres the picture in the window it is told about (oControl's displayx): the widescreen
+            // width again, not the pause screen's 320, or the picture is drawn 53 pixels to the left for a frame.
+            if (leftPause && gWindowW != N3DS_TOP_SCREEN_W) {
+                int32_t width = N3DSAm2r_gameWidth();
+                if (width > 0) gWindowW = width;
+            }
             renderer->vtable->flush(renderer);
         }
         double roomChangeMs = N3DSProf_ms(svcGetSystemTick() - roomChangeStartTick);
         N3DSHwtest_measure();
-        N3DSRenderer_frameEnd();
+        {
+            N3DS_ZONE(N3DS_ZONE_SUBMIT);
+            N3DSRenderer_frameEnd();
+        }
         u64 gcStartTick = svcGetSystemTick();
 #ifdef N3DS_FRAME_PROFILER
         int afterFrameZone = N3DSZone_enter(N3DS_ZONE_AFTER_FRAME);
@@ -1079,15 +1259,24 @@ int main(int argc, char** argv) {
             roomStats.stepMs += stepMs;
             roomStats.waitMs += waitMs;
             roomStats.drawMs += drawMs;
+            roomStats.replayMs += N3DSRenderer_takeStereoReplayMs();
             roomStats.frameMs += frameTimes[N3DS_FT_FRAME];
             roomStats.gpuMs += gpuMs;
+            roomStats.interval[intervalMs < 15.0 ? 0 : intervalMs < 18.0 ? 1 : intervalMs < 25.0 ? 2 : intervalMs < 40.0 ? 3 : 4]++;
+            roomStats.tick[N3DSRenderer_tickDelta() <= 1 ? 0 : N3DSRenderer_tickDelta() == 2 ? 1 : 2]++;
+            {
+                double span = N3DSRenderer_frameSpanMs();
+                roomStats.span[span < 12.0 ? 0 : span < 14.0 ? 1 : span < 15.5 ? 2 : span < 16.7 ? 3 : 4]++;
+            }
+            roomStats.intervalSum += intervalMs;
+            roomStats.intervalSumSq += intervalMs * intervalMs;
             roomStats.flushes += (double) gN3DSProfFlushes;
             roomStats.instances += (double) arrlen(runner->instances);
             if (frameTimes[N3DS_FT_FRAME] > roomStats.worstMs) roomStats.worstMs = frameTimes[N3DS_FT_FRAME];
         }
         if (N3DSHwtest_takeProfileRequest()) {
 #ifdef N3DS_FRAME_PROFILER
-            if (lastRoom != NULL) N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm);
+            if (lastRoom != NULL) N3DS_logRoomProfile(lastRoom->name, roomStats.frames, roomStats.gpuMs, vm, runner->dataWin);
 #endif
             memset(&roomStats, 0, sizeof(roomStats));
         }
@@ -1132,6 +1321,19 @@ int main(int argc, char** argv) {
                 (double) statsFrames / seconds, statsStepMs / statsFrames, statsDrawMs / statsFrames, statsWaitMs / statsFrames, (unsigned) statsFrames, statsMaxFrameMs,
                 runner->currentRoom != NULL ? runner->currentRoom->name : "-",
                 (unsigned long) (mi.uordblks / 1024u), (unsigned long) (linearSpaceFree() / 1024u), (unsigned long) effects);
+            {
+                uint32_t shown[4], margin[4];
+                N3DSRenderer_takeShown(1, shown, margin);
+                uint32_t total = shown[0] + shown[1] + shown[2] + shown[3];
+                if (total > 0u)
+                    logInfo("Shown: %lu frames, refreshes between shown frames 0: %lu, 1: %lu, 2: %lu, 3+: %lu (uneven %.1f%%); GPU margin under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
+                        (unsigned long) total, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
+                        100.0 * (double) (total - shown[1]) / (double) total,
+                        (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);
+            }
+#ifdef N3DS_FRAME_PROFILER
+            N3DS_logInstanceCounts(runner);
+#endif
             statsStartMs = nowMs;
             statsFrames = 0;
             statsStepMs = 0.0;

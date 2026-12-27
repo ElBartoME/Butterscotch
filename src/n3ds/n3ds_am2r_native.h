@@ -24,3 +24,5 @@ bool N3DSAm2rNative_lighting(void);
 int32_t N3DSAm2rNative_available(void);
 // The water / lava ripple can be drawn natively; without it the game's filter is too slow and is removed.
 bool N3DSAm2rNative_rippleReady(void);
+
+void N3DSAm2rNative_flushGui(void);

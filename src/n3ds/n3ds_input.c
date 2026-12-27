@@ -96,6 +96,19 @@ static u32 N3DSInput_keyFromName(const char* name) {
     return 0;
 }
 
+static float gSliderOverride = -1.0f;
+
+// The 3D slider (0..1), or what the test harness set it to.
+float N3DSInput_sliderState(void) {
+    return gSliderOverride >= 0.0f ? gSliderOverride : osGet3DSliderState();
+}
+
+#ifdef N3DS_HWTEST
+void N3DSInput_setSliderOverride(float slider) {
+    gSliderOverride = slider;
+}
+#endif
+
 static void N3DSInput_loadHarness(void) {
     FILE* f = fopen(N3DS_SD_DIR "harness.txt", "r");
     if (f == NULL) return;
@@ -130,6 +143,14 @@ static void N3DSInput_loadHarness(void) {
         if (sscanf(line, "goto %d %47s", &frame, gotoRoom) == 2) {
             N3DSHarnessCmd c = { .kind = 4, .frame = frame, .length = 1, .anchor = (int32_t) arrlen(gAnchors) - 1 };
             snprintf(c.room, sizeof(c.room), "%s", gotoRoom);
+            arrput(gHarness, c);
+            continue;
+        }
+        // "slider <frame> <0..1>": the 3D slider reads as that from then on (the emulator's is fixed).
+        float sliderValue = 0.0f;
+        if (sscanf(line, "slider %d %f", &frame, &sliderValue) == 2) {
+            N3DSHarnessCmd c = { .kind = 6, .frame = frame, .length = 1, .anchor = (int32_t) arrlen(gAnchors) - 1,
+                .x = (int) (sliderValue * 1000.0f) };
             arrput(gHarness, c);
             continue;
         }
@@ -228,7 +249,10 @@ static u32 N3DSInput_filterChord(u32 held) {
         gMonitorToggle = true;
         gChordStart.history = gChordSelect.history = 0;
     }
-    gStartComing = start && !gRawStartPrev && !gChordLatched;
+    // Kept until N3DSPause_update takes it: with frameskip the input is read twice per drawn frame, and a press seen by
+    // the second read was cleared by the next frame's first read before the pause code saw it (a black paused frame).
+    if (start && !gRawStartPrev && !gChordLatched) gStartComing = true;
+    if (gChordLatched) gStartComing = false;
     gRawStartPrev = start;
     bool gameStart = N3DSInput_chordButton(&gChordStart, start);
     bool gameSelect = N3DSInput_chordButton(&gChordSelect, select);
@@ -240,7 +264,9 @@ static u32 N3DSInput_filterChord(u32 held) {
 }
 
 bool N3DSInput_startComing(void) {
-    return gStartComing;
+    bool coming = gStartComing;
+    gStartComing = false;
+    return (coming);
 }
 
 bool N3DSInput_takeMonitorToggle(void) {
@@ -291,6 +317,10 @@ u32 N3DSInput_update(Runner* runner) {
         if (c->kind == 0 && f >= c->frame && f < c->frame + c->length) held |= c->key;
         if (c->kind == 1 && f == c->frame) N3DSScreenshot_request(gFrame);
         if (c->kind == 2 && f == c->frame) gExitRequested = true;
+        if (c->kind == 6 && f == c->frame) {
+            gSliderOverride = (float) c->x / 1000.0f;
+            logInfo("Harness: 3D slider %.2f\n", gSliderOverride);
+        }
         if (c->kind == 4 && f == c->frame) {
             int32_t roomIndex = N3DSGml_roomIndex(c->room);
             if (roomIndex >= 0) runner->pendingRoom = roomIndex;

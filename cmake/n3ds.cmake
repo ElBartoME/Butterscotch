@@ -66,6 +66,12 @@ option(N3DS_FRAME_PROFILER "Per-room frame profile in log.txt: zones, GPU time, 
 if(N3DS_FRAME_PROFILER)
     target_compile_definitions(butterscotch PRIVATE N3DS_FRAME_PROFILER)
 endif()
+# The renderer's citro2d hooks (n3ds_renderer.c): every draw and target change passes through them (the deferred
+# screen clear; the profiler's fill counter).
+target_link_options(butterscotch PRIVATE -Wl,--wrap=C2D_DrawImage -Wl,--wrap=C2D_DrawRectangle
+    -Wl,--wrap=C2D_DrawTriangle -Wl,--wrap=C2D_DrawLine -Wl,--wrap=C2D_DrawEllipse -Wl,--wrap=C2D_DrawText
+    -Wl,--wrap=C2D_TargetClear -Wl,--wrap=C2D_SceneSize -Wl,--wrap=C3D_FrameDrawOn
+    -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_RenderTargetDelete -Wl,--wrap=C3D_AlphaBlend -Wl,--wrap=C3D_AlphaTest)
 option(N3DS_NO_TILE_CULL "Draw every room tile, no culling (debug)" OFF)
 if(N3DS_NO_TILE_CULL)
     target_compile_definitions(butterscotch PRIVATE N3DS_NO_TILE_CULL)

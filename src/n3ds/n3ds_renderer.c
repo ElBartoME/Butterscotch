@@ -1,4 +1,5 @@
 #include "n3ds_renderer.h"
+#include "n3ds_input.h"
 #include "n3ds_prof.h"
 #include "n3ds_platform_config.h"
 #include "n3ds_unimpl.h"
@@ -9,6 +10,7 @@
 
 #include <3ds.h>
 #include <citro2d.h>
+#include <stdarg.h>
 #include <tex3ds.h>
 #include <stb/ds/stb_ds.h>
 
@@ -68,6 +70,8 @@ static inline bool Renderer_isFiniteFloat(float v) { return isfinite(v); }
 // whose pages don't fit re-import ten of them every few frames (a 14 ms hitch each time).
 #define N3DS_ATLAS_LINEAR_RESERVE_BYTES (3u * 1024u * 1024u)
 #define N3DS_ATLAS_IDLE_FRAMES 60u
+// Above reserve + this much free linear memory, idle pages are not evicted at all.
+#define N3DS_ATLAS_KEEP_IDLE_EXTRA_BYTES (6u * 1024u * 1024u)
 #define N3DS_MAX_CACHED_T3X_BYTES_OLD3DS (16u * 1024u * 1024u)
 #define N3DS_MAX_CACHED_T3X_BYTES_NEW3DS (32u * 1024u * 1024u)
 // Sprite read-ahead: when a sprite frame is drawn, the pages of its next frames are read in the background.
@@ -83,6 +87,8 @@ static inline bool Renderer_isFiniteFloat(float v) { return isfinite(v); }
 #define N3DS_C2D_FLUSH_DRAW_BUDGET 2048u
 #define N3DS_PERF_LOG_INTERVAL_FRAMES 30u
 #define N3DS_ATLAS_TRACE_LOG_PATH N3DS_SD_DIR "atlas_trace.log"
+#define N3DS_PAGE_HINTS_PATH N3DS_SD_DIR "pagehints.bin"
+#define N3DS_PAGE_HINTS_MAGIC 0x48503350u /* P3PH */
 
 typedef struct {
     uint16_t width;
@@ -155,6 +161,14 @@ typedef struct {
     uint32_t value;
 } N3DSTileEntryMap;
 
+static inline uint32_t N3DSRenderer_tileFastHash(int16_t bg, uint16_t sx, uint16_t sy, uint16_t sw, uint16_t sh) {
+    uint32_t h = (uint32_t) (uint16_t) bg * 0x9E3779B1u;
+    h = (h ^ sx) * 0x85EBCA6Bu;
+    h = (h ^ sy) * 0xC2B2AE35u;
+    h = (h ^ ((uint32_t) sw << 16 | sh)) * 0x27D4EB2Fu;
+    return h ^ (h >> 15);
+}
+
 typedef struct {
     C2D_SpriteSheet sheet;
     C2D_Image image;
@@ -207,6 +221,7 @@ typedef struct {
     bool ready;
     bool pinned;
     bool readAhead; // queued by the sprite read-ahead: imported ahead of use (N3DSRenderer_importReadAhead)
+    uint32_t hintEpoch; // the room visit that last noted this page in the learned page hints
     uint16_t width;
     uint16_t height;
     uint32_t textureFormat;
@@ -320,6 +335,28 @@ typedef struct {
     C3D_RenderTarget* target;
     Tex3DS_SubTexture subtex;
     C2D_Image image;
+    // Stereoscopic 3D: the right eye's copy of the surface (same size and format), swapped in while the right eye is
+    // drawn. rightValid: it holds what the right eye should see (else the left one's pixels are the same for both).
+    C3D_Tex rightTexture;
+    C3D_RenderTarget* rightTarget;
+    bool rightValid;
+    bool rightNeedsClear;
+    // Last 3D frame, nothing far was drawn into this surface (directly or through another surface): both eyes see the
+    // same pixels, so it gets no right-eye copy and the right eye's playback doesn't draw into it.
+    bool stereoIndependent;
+    // The frame (frameSequence) something last read this surface's pixels: a view drawn into a surface nobody reads
+    // is drawn for nothing (N3DSStereo_dropDraw).
+    uint32_t lastReadFrame;
+    uint32_t lastViewFrame; // the frame a view last drew into it
+    // Its pixels differ for the right eye: a far layer, or a surface that differs, was drawn into it (this frame so
+    // far, or the last frame it was drawn into). New surfaces don't.
+    bool stereoDiffers;
+    // For its right-eye copy: the frame the right eye's playback last read it, and how many frames in a row it has
+    // been drawn into.
+    uint32_t rightReadFrame;
+    uint32_t rightReadReal; // the last frame the right eye really read it (0: never; rightReadFrame also counts creation)
+    uint32_t writeStreak;
+    uint32_t lastWriteFrame;
 } N3DSSurface;
 
 typedef struct {
@@ -327,7 +364,7 @@ typedef struct {
     C3D_Tex texture;
     uint32_t frame;
 } N3DSDeferredSurfaceFree;
-#define N3DS_TILE_CULL_KEY_SIZE 10
+#define N3DS_TILE_CULL_KEY_SIZE 11
 
 typedef struct {
     Renderer base;
@@ -370,6 +407,10 @@ typedef struct {
     C3D_Tex frozenTop;
     Tex3DS_SubTexture frozenTopSubtex;
     bool frozenTopValid;
+    // The right eye's frozen frame, when the frame frozen was shown in 3D.
+    C3D_Tex frozenTopRight;
+    Tex3DS_SubTexture frozenTopRightSubtex;
+    bool frozenTopRightValid;
     // The pause screen as last seen on its map page, shown on the bottom screen during play.
     C3D_Tex bottomShot;
     Tex3DS_SubTexture bottomShotSubtex;
@@ -382,6 +423,10 @@ typedef struct {
     N3DSAtlasFragment* atlasFragments;
     N3DSTileAtlasEntry* tileEntries;
     N3DSTileEntryMap* tileEntryMap;
+    // Open-addressing copy of tileEntryMap for the per-tile lookup in drawTile (stb_ds hashing is slow on the ARM11).
+    // Slot holds entry index + 1 (0 = empty); size is a power of two.
+    uint32_t* tileFastTable;
+    uint32_t tileFastMask;
     N3DSTileLayerChunkCache* tileLayerChunkCaches;
     N3DSDirectSpriteAsset* directSpriteAssets;
     N3DSDirectTextureAsset* directBackgroundAssets;
@@ -466,6 +511,15 @@ typedef struct {
     int32_t feedbackSourceId;
     uint32_t feedbackFrame;
     const Room* lastPrewarmedRoom;
+    // Learned page hints: the atlas pages each room really drew (a bitmap per room), kept in pagehints.bin and queued for the
+    // background loader when the room starts. The manifest and the room's instances miss what appears mid-room (enemies,
+    // explosions, items): each was a 25-60 ms read from the card the first frame it was drawn.
+    uint8_t* roomHints;
+    uint32_t roomHintRooms;
+    uint32_t roomHintStride;
+    uint32_t hintRoomIndex;
+    uint32_t hintEpoch;
+    bool roomHintsDirty;
     N3DSCachedTextLayout cachedTextLayout;
     N3DSResolvedAssetPathEntry* resolvedAssetPathCache;
     N3DSPackedDirectAssetMapEntry* packedDirectAssetMap;
@@ -508,6 +562,10 @@ typedef struct {
     float savedViewScaleY;
     bool isNew3DS;
     bool pendingOld3DSAtlasFlush;
+    // Stereoscopic 3D: horizontal offset (target pixels) added to what is drawn now (a far layer, for one eye), and the
+    // top screen's right-eye target.
+    float stereoShiftX;
+    C3D_RenderTarget* topTargetRight;
 } N3DSRenderer;
 
 enum {
@@ -518,9 +576,24 @@ enum {
 };
 
 static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, bool force);
+static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surface);
+static void N3DSStereo_releaseRight(N3DSRenderer* renderer, N3DSSurface* surface);
+static void N3DSStereo_adjustSplitAlpha(const N3DSRenderer* renderer, GPU_BLENDFACTOR dst, GPU_BLENDFACTOR* srcA, GPU_BLENDFACTOR* dstA);
+static bool N3DSStereo_lastFrameShown(void);
+static void N3DSStereo_setShown(bool shown);
+static void N3DSStereo_swapFrozen(N3DSRenderer* renderer);
+static void N3DSStereo_swapTop(N3DSRenderer* renderer);
+bool N3DSRenderer_stereoEnabled(void);
 static void N3DSRenderer_drawLineColor(Renderer* base, float x1, float y1, float x2, float y2, float width, uint32_t color1, uint32_t color2, float alpha);
 static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer);
 static void N3DSRenderer_applyAlphaState(N3DSRenderer* renderer);
+// citro2d hooks (see "citro2d hooks" below).
+static bool gInOwnClear;
+static C3D_RenderTarget* gHookTarget;
+static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent, bool black);
+static void N3DSHook_forgetTarget(C3D_RenderTarget* target);
+static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int32_t usedH);
+static bool gScissorSurfaces = true;
 static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer);
 
 static void N3DSRenderer_drawSprite(Renderer* base, int32_t tpagIndex, float x, float y, float originX, float originY, float xscale, float yscale, float angleDeg, uint32_t color, float alpha);
@@ -583,6 +656,16 @@ static bool N3DSRenderer_loadPackedDirectAssets(N3DSRenderer* renderer);
 static bool N3DSRenderer_loadRoomManifest(N3DSRenderer* renderer);
 static const N3DSRoomManifestEntry* N3DSRenderer_findRoomManifestEntry(const N3DSRenderer* renderer, uint32_t roomIndex);
 static void N3DSRenderer_prewarmRoomManifestBlobCache(N3DSRenderer* renderer, uint32_t roomIndex, bool* seenPages, uint32_t* remainingBlobBytes);
+// A blocking card read or wait that took over 1.5 ms: say what it was (the frame log only has the sum).
+static void N3DSRenderer_logIoStall(const char* what, uint32_t pageIndex, uint32_t bytes, u64 startTick) {
+    static uint32_t logged = 0;
+    double ms = (double) (svcGetSystemTick() - startTick) * 1000.0 / (double) SYSCLOCK_ARM11;
+    if (ms < 1.5 || logged >= 400u) return;
+    logged++;
+    if (pageIndex == 0xFFFFFFFFu) logInfo("N3DS: IO stall %.1f ms: %s (%lu KB)\n", ms, what, (unsigned long) (bytes / 1024u));
+    else logInfo("N3DS: IO stall %.1f ms: %s, page %lu (%lu KB)\n", ms, what, (unsigned long) pageIndex, (unsigned long) (bytes / 1024u));
+}
+
 static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, N3DSDirectTextureAsset* asset, const char* relativePath);
 static N3DSDynamicCaptureTPAG* N3DSRenderer_getDynamicCaptureTPAG(N3DSRenderer* renderer, int32_t tpagIndex);
 static void N3DSRenderer_freeDynamicCaptureTPAG(N3DSRenderer* renderer, N3DSDynamicCaptureTPAG* capture);
@@ -1368,8 +1451,10 @@ static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, 
         return false;
     }
     u64 ioStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     bool readOk = fread(blobData, 1, (size_t) entry.dataSize, renderer->packedDirectAssetFile) == (size_t) entry.dataSize;
     N3DSProf_end(N3DS_PROF_IO, ioStart);
+    N3DSRenderer_logIoStall(relativePath, 0xFFFFFFFFu, entry.dataSize, stallStart);
     if (!readOk) {
         free(blobData);
         return false;
@@ -1611,8 +1696,10 @@ static bool N3DSRenderer_claimPageBlob(N3DSRenderer* renderer, uint32_t pageInde
         return false;
     }
     u64 waitStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     while (page->asyncState == N3DS_BLOB_LOADING) CondVar_Wait(&loader->done, &loader->lock);
     N3DSProf_end(N3DS_PROF_IO, waitStart);
+    N3DSRenderer_logIoStall("wait for loader", pageIndex, page->dataSize, stallStart);
     LightLock_Unlock(&loader->lock);
     return N3DSRenderer_adoptPageBlob(renderer, pageIndex);
 }
@@ -1673,8 +1760,10 @@ static bool N3DSRenderer_ensurePageBlobLoaded(N3DSRenderer* renderer, uint32_t p
         fseek(pageFile, (long) dataOffset, SEEK_SET);
     }
     u64 ioStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     bool readOk = fread(page->t3xData, 1, (size_t) size, pageFile) == (size_t) size;
     N3DSProf_end(N3DS_PROF_IO, ioStart);
+    N3DSRenderer_logIoStall("page read", pageIndex, size, stallStart);
     if (!readOk) {
         free(page->t3xData);
         page->t3xData = NULL;
@@ -1736,11 +1825,32 @@ static bool N3DSRenderer_loadIndexed8Page(N3DSRenderer* renderer, N3DSLoadedAtla
     return true;
 }
 
+// ===[ Early GPU start ]===
+// citro3d holds a frame's commands back until C3D_FrameEnd (it stops its GX queue when the frame begins), so the
+// GPU draws a frame only after the CPU has built all of it: frame time = CPU drawing + GPU drawing. Started part-way
+// (N3DSRenderer_submitEarly, after the game's views), the GPU draws the first part while the CPU builds the rest.
+//  - The GPU reads command lists and vertices from linear memory: the CPU's data cache is written back first (the
+//    whole linear heap, as C3D_FrameEnd does), and the command list split off with GX_CMDLIST_FLUSH.
+//  - Once started, the queue runs whatever is added to it. Anything that would add a GX command of its own
+//    (N3DSRenderer_beforeGxCommand) submits the frame so far first, so that it runs after it, and before C3D_FrameEnd
+//    the queue is let finish and stopped, so that C3D_FrameEnd adds the rest, sets its buffer swaps and starts it.
+//  - The GPU is now reading while the CPU goes on: whatever frees or rewrites memory a submitted command may read
+//    (texture and target deletes, page loads) waits for the GPU first (N3DSRenderer_gpuBarrier).
+// citro3d's context (base.c: C3D_Context __C3D_Context) starts with its GX command queue (internal.h).
+extern gxCmdQueue_s __C3D_Context;
+static bool gEarlyStarted = false;
+extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
+
+void N3DSRenderer_gpuBarrier(void) {
+    if (gEarlyStarted) gxCmdQueueWait(&__C3D_Context, -1);
+}
+
 static bool N3DSRenderer_loadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
     N3DS_ZONE(N3DS_ZONE_PAGE_LOAD);
     if (pageIndex >= renderer->atlasPageCount) return false;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
     if (page->ready) return true;
+    N3DSRenderer_gpuBarrier(); // the page's memory may be one the GPU is still reading (an evicted page's)
 
     if (renderer->atlasVersion == N3DS_ATLAS_VERSION_RAW) {
         char assetPath[256];
@@ -1827,9 +1937,52 @@ static bool N3DSRenderer_evictLRUPage(N3DSRenderer* renderer, uint32_t excludePa
     return N3DSRenderer_evictLRUPageIdle(renderer, excludePageIndex, 1u);
 }
 
+static void N3DSRenderer_noteHintPage(N3DSRenderer* renderer, uint32_t pageIndex) {
+    if (renderer->roomHints == NULL || renderer->hintRoomIndex >= renderer->roomHintRooms) return;
+    N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
+    if (page->hintEpoch == renderer->hintEpoch) return;
+    page->hintEpoch = renderer->hintEpoch;
+    uint8_t* row = renderer->roomHints + (size_t) renderer->hintRoomIndex * renderer->roomHintStride;
+    uint8_t bit = (uint8_t) (1u << (pageIndex & 7u));
+    if ((row[pageIndex >> 3] & bit) == 0) {
+        row[pageIndex >> 3] |= bit;
+        renderer->roomHintsDirty = true;
+    }
+}
+
+static void N3DSRenderer_loadPageHints(N3DSRenderer* renderer, uint32_t roomCount) {
+    if (renderer->atlasPageCount == 0 || roomCount == 0) return;
+    renderer->roomHintRooms = roomCount;
+    renderer->roomHintStride = (renderer->atlasPageCount + 7u) / 8u;
+    renderer->roomHints = safeCalloc((size_t) roomCount * renderer->roomHintStride, 1);
+    renderer->hintRoomIndex = UINT32_MAX;
+    FILE* file = fopen(N3DS_PAGE_HINTS_PATH, "rb");
+    if (file == NULL) return;
+    uint32_t header[3];
+    if (fread(header, sizeof(header), 1, file) == 1 && header[0] == N3DS_PAGE_HINTS_MAGIC &&
+        header[1] == renderer->atlasPageCount && header[2] == roomCount) {
+        if (fread(renderer->roomHints, 1, (size_t) roomCount * renderer->roomHintStride, file) != (size_t) roomCount * renderer->roomHintStride) {
+            memset(renderer->roomHints, 0, (size_t) roomCount * renderer->roomHintStride);
+        }
+    }
+    fclose(file);
+}
+
+static void N3DSRenderer_savePageHints(N3DSRenderer* renderer) {
+    if (renderer->roomHints == NULL || !renderer->roomHintsDirty) return;
+    renderer->roomHintsDirty = false;
+    FILE* file = fopen(N3DS_PAGE_HINTS_PATH, "wb");
+    if (file == NULL) return;
+    uint32_t header[3] = { N3DS_PAGE_HINTS_MAGIC, renderer->atlasPageCount, renderer->roomHintRooms };
+    fwrite(header, sizeof(header), 1, file);
+    fwrite(renderer->roomHints, 1, (size_t) renderer->roomHintRooms * renderer->roomHintStride, file);
+    fclose(file);
+}
+
 static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageIndex) {
     if (pageIndex >= renderer->atlasPageCount) return false;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
+    N3DSRenderer_noteHintPage(renderer, pageIndex);
     uint32_t pageBytes = N3DSRenderer_getPageVRAMBytes(renderer, page);
     if (page->ready) {
         page->lastUsedStamp = ++renderer->atlasUseCounter;
@@ -1842,6 +1995,10 @@ static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageI
 
     while (renderer->residentAtlasPageCount >= renderer->residentAtlasPageLimit ||
         renderer->residentAtlasVRAMBytes + pageBytes > renderer->residentAtlasVRAMLimitBytes) {
+        // Plenty of linear memory left: keep the idle pages too. A page used less often than once a second (an enemy,
+        // an effect) was evicted and read from the card again on its next use: a 25-45 ms stall every few seconds.
+        if (renderer->residentAtlasPageCount < renderer->residentAtlasPageLimit &&
+            linearSpaceFree() > N3DS_ATLAS_LINEAR_RESERVE_BYTES + N3DS_ATLAS_KEEP_IDLE_EXTRA_BYTES + pageBytes) break;
         if (N3DSRenderer_evictLRUPageIdle(renderer, pageIndex, N3DS_ATLAS_IDLE_FRAMES)) continue;
         if (renderer->residentAtlasPageCount < renderer->residentAtlasPageLimit &&
             linearSpaceFree() > N3DS_ATLAS_LINEAR_RESERVE_BYTES + pageBytes) break;
@@ -2017,9 +2174,11 @@ static bool N3DSRenderer_ensureDirectTextureBlobLoaded(N3DSRenderer* renderer, N
     }
 
     u64 ioStart = N3DSProf_begin();
+    u64 stallStart = svcGetSystemTick();
     bool ok = fread(blobData, 1, (size_t) size, file) == (size_t) size;
     fclose(file);
     N3DSProf_end(N3DS_PROF_IO, ioStart);
+    N3DSRenderer_logIoStall(relativePath, 0xFFFFFFFFu, size, stallStart);
     if (!ok) {
         free(blobData);
         return false;
@@ -2125,6 +2284,7 @@ static void N3DSRenderer_applyBlendState(N3DSRenderer* renderer) {
         dst = N3DSRenderer_blendFactor(renderer->blendDstFactor, GPU_ONE_MINUS_SRC_ALPHA);
         srcA = N3DSRenderer_blendFactor(renderer->blendSrcAlphaFactor, src);
         dstA = N3DSRenderer_blendFactor(renderer->blendDstAlphaFactor, dst);
+        N3DSStereo_adjustSplitAlpha(renderer, dst, &srcA, &dstA);
     }
     uint32_t key = 0x80000000u | (uint32_t) equation | ((uint32_t) src << 4) | ((uint32_t) dst << 8) |
         ((uint32_t) srcA << 12) | ((uint32_t) dstA << 16);
@@ -2167,9 +2327,34 @@ static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer) {
     renderer->lastDrawTexture = NULL;
 }
 
+// The GPU starts on the frame's drawing while the CPU is still building it (early GPU on): from the frame's N-th draw
+// on, what has been recorded goes to the GPU every few dozen draws, instead of all of it after the views.
+#define N3DS_EARLY_FIRST_DRAWS 64u
+#define N3DS_EARLY_STEP_DRAWS 128u
+#define N3DS_EARLY_MAX_SPLITS 6u
+static bool gEarlyInViews;
+static uint32_t gEarlyDraws, gEarlyNextAt, gEarlySplits;
+static bool gFrameOpen;
+void N3DSRenderer_submitEarly(void);
+
+void N3DSRenderer_setEarlyInViews(bool on) {
+    gEarlyInViews = on;
+}
+
 static void N3DSRenderer_noteC2DDraws(N3DSRenderer* renderer, uint32_t drawCount) {
     if (renderer == NULL || drawCount == 0) return;
     renderer->pendingC2DDraws += drawCount;
+    // Not in 3D: a frame split during the views makes the GPU drop a gradient rectangle now and then
+    // (rm_a0h08's lava glow flickered in the right eye, and in both as Samus landed).
+    if (gEarlyInViews && gFrameOpen && !N3DSRenderer_stereoEnabled()) {
+        gEarlyDraws += drawCount;
+        if (gEarlyDraws >= gEarlyNextAt && gEarlySplits < N3DS_EARLY_MAX_SPLITS) {
+            gEarlyNextAt = gEarlyDraws + N3DS_EARLY_STEP_DRAWS;
+            gEarlySplits++;
+            N3DSRenderer_flushC2DQueue(renderer);
+            N3DSRenderer_submitEarly();
+        }
+    }
     if (renderer->pendingC2DDraws >= N3DS_C2D_FLUSH_DRAW_BUDGET) {
         N3DSRenderer_flushC2DQueue(renderer);
     }
@@ -2275,7 +2460,7 @@ static float N3DSRenderer_snapToPixel(float value) {
 }
 
 static float N3DSRenderer_transformScreenX(const N3DSRenderer* renderer, float localX) {
-    float screenX = renderer->frameOffsetX + renderer->portOffsetX + (localX - (float) renderer->viewX) * renderer->viewScaleX;
+    float screenX = renderer->frameOffsetX + renderer->stereoShiftX + renderer->portOffsetX + (localX - (float) renderer->viewX) * renderer->viewScaleX;
     return N3DSRenderer_snapToPixel(screenX);
 }
 
@@ -3007,6 +3192,23 @@ static bool N3DSRenderer_loadAtlas(N3DSRenderer* renderer) {
             };
             hmput(renderer->tileEntryMap, key, (uint32_t) i);
         }
+        uint32_t fastSize = 64u;
+        while (fastSize < renderer->tileEntryCount * 2u) fastSize <<= 1;
+        renderer->tileFastTable = (uint32_t*) calloc(fastSize, sizeof(uint32_t));
+        if (renderer->tileFastTable != NULL) {
+            renderer->tileFastMask = fastSize - 1u;
+            repeat(renderer->tileEntryCount, i) {
+                const N3DSTileAtlasEntry* e = &renderer->tileEntries[i];
+                uint32_t h = N3DSRenderer_tileFastHash(e->bgDef, e->srcX, e->srcY, e->srcW, e->srcH) & renderer->tileFastMask;
+                // Duplicate keys keep the last entry, as hmput did.
+                while (renderer->tileFastTable[h] != 0u) {
+                    const N3DSTileAtlasEntry* o = &renderer->tileEntries[renderer->tileFastTable[h] - 1u];
+                    if (o->bgDef == e->bgDef && o->srcX == e->srcX && o->srcY == e->srcY && o->srcW == e->srcW && o->srcH == e->srcH) break;
+                    h = (h + 1u) & renderer->tileFastMask;
+                }
+                renderer->tileFastTable[h] = (uint32_t) i + 1u;
+            }
+        }
     }
     fprintf(stderr, "N3DS: atlas metadata ready for %u pages; using lazy page loading (%u resident max)\n",
         (unsigned int) renderer->atlasPageCount,
@@ -3043,6 +3245,101 @@ static bool N3DSRenderer_resolveImage(N3DSRenderer* renderer, int32_t tpagIndex,
     return true;
 }
 
+// ===[ Opaque images ]===
+// Whether every pixel of a part of a loaded atlas page is fully opaque. Pages are stored as the preprocessor wrote
+// them (tools/n3ds-preprocess/t3x.c): 8x8 tiles row by row from the image's top, the pixels of a tile in Morton
+// order (x bits even, y bits odd); ETC1A4 tiles are four 4x4 blocks (8 bytes of 4-bit alphas, then the colour).
+static inline uint32_t N3DSRenderer_morton(uint32_t x, uint32_t y) {
+    return (x & 1u) | ((y & 1u) << 1) | ((x & 2u) << 1) | ((y & 2u) << 2) | ((x & 4u) << 2) | ((y & 4u) << 3);
+}
+
+static bool N3DSRenderer_pageRectOpaque(const N3DSLoadedAtlasPage* page, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    const C3D_Tex* tex = &page->texture;
+    if (!page->ready || tex->data == NULL || w == 0 || h == 0) return false;
+    uint32_t texW = tex->width, texH = tex->height;
+    if (x + w > texW || y + h > texH) return false;
+    uint32_t bytesPerTile;
+    switch (tex->fmt) {
+        case GPU_RGB8: case GPU_RGB565: case GPU_ETC1: return true;
+        case GPU_RGBA8: bytesPerTile = 256; break;
+        case GPU_RGBA5551: case GPU_RGBA4: bytesPerTile = 128; break;
+        case GPU_ETC1A4: bytesPerTile = 64; break;
+        default: return false;
+    }
+    const uint8_t* data = (const uint8_t*) tex->data;
+    uint32_t tilesPerRow = texW / 8u;
+    for (uint32_t py = y; py < y + h; py++) {
+        for (uint32_t px = x; px < x + w; px++) {
+            const uint8_t* tile = data + (size_t) ((py / 8u) * tilesPerRow + px / 8u) * bytesPerTile;
+            uint32_t ix = px & 7u, iy = py & 7u;
+            switch (tex->fmt) {
+                case GPU_RGBA8:
+                    if (tile[N3DSRenderer_morton(ix, iy) * 4u] != 0xFF) return false;
+                    break;
+                case GPU_RGBA5551:
+                    if ((((const uint16_t*) tile)[N3DSRenderer_morton(ix, iy)] & 1u) == 0) return false;
+                    break;
+                case GPU_RGBA4:
+                    if ((((const uint16_t*) tile)[N3DSRenderer_morton(ix, iy)] & 0xFu) != 0xFu) return false;
+                    break;
+                case GPU_ETC1A4: {
+                    const uint8_t* block = tile + ((iy / 4u) * 2u + ix / 4u) * 16u;
+                    uint32_t bx = ix & 3u, by = iy & 3u;
+                    uint8_t nibbles = block[2u * bx + by / 2u];
+                    if ((((by & 1u) ? nibbles >> 4 : nibbles) & 0xFu) != 0xFu) return false;
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Every pixel of the image (texture page item) is opaque. Remembered once known; false while its page isn't loaded.
+bool N3DSRenderer_isTPAGOpaque(Renderer* base, int32_t tpagIndex) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (renderer == NULL || tpagIndex < 0 || (uint32_t) tpagIndex >= renderer->atlasItemCount) return false;
+    static int8_t* known = NULL; // per item: 0 unknown, 1 opaque, -1 not
+    static uint32_t knownCount = 0;
+    if (known == NULL || knownCount != renderer->atlasItemCount) {
+        free(known);
+        known = (int8_t*) calloc(renderer->atlasItemCount, 1);
+        knownCount = known != NULL ? renderer->atlasItemCount : 0;
+        if (known == NULL) return false;
+    }
+    if (known[tpagIndex] != 0) return known[tpagIndex] > 0;
+    bool opaque = true;
+    if (N3DSRenderer_isFragmentedAtlasVersion(renderer->atlasVersion)) {
+        N3DSAtlasItemV3* item = &renderer->atlasItemsV3[tpagIndex];
+        uint32_t covered = 0;
+        for (uint32_t f = 0; f < item->fragmentCount && opaque; f++) {
+            const N3DSAtlasFragment* fragment = &renderer->atlasFragments[item->fragmentStart + f];
+            if ((uint32_t) fragment->atlasId >= renderer->atlasPageCount) return false;
+            const N3DSLoadedAtlasPage* page = &renderer->atlasPages[fragment->atlasId];
+            if (!page->ready) return false; // not known yet
+            opaque = N3DSRenderer_pageRectOpaque(page, fragment->x, fragment->y, fragment->width, fragment->height);
+            covered += (uint32_t) fragment->width * fragment->height;
+        }
+        // Trimmed (see-through parts not stored) when the pieces don't add up to the whole.
+        if (covered != (uint32_t) item->width * item->height) {
+            logInfo("N3DS: image %ld: %lu of %ux%u pixels stored, in %u pieces\n", (long) tpagIndex, (unsigned long) covered,
+                (unsigned) item->width, (unsigned) item->height, (unsigned) item->fragmentCount);
+            opaque = false;
+        }
+    } else {
+        N3DSAtlasItem* item = &renderer->atlasItems[tpagIndex];
+        if ((uint32_t) item->atlasId >= renderer->atlasPageCount) return false;
+        const N3DSLoadedAtlasPage* page = &renderer->atlasPages[item->atlasId];
+        if (!page->ready) return false;
+        opaque = N3DSRenderer_pageRectOpaque(page, item->x, item->y, item->width, item->height);
+    }
+    known[tpagIndex] = opaque ? 1 : -1;
+    logInfo("N3DS: image %ld is %s\n", (long) tpagIndex, opaque ? "opaque" : "not opaque");
+    return opaque;
+}
+
 static bool N3DSRenderer_getPageIndexForTPAG(N3DSRenderer* renderer, int32_t tpagIndex, uint32_t* outPageIndex) {
     if (tpagIndex < 0 || (uint32_t) tpagIndex >= renderer->atlasItemCount) return false;
 
@@ -3062,6 +3359,22 @@ static bool N3DSRenderer_getPageIndexForTPAG(N3DSRenderer* renderer, int32_t tpa
 }
 
 static N3DSTileAtlasEntry* N3DSRenderer_findTileEntryByKey(N3DSRenderer* renderer, int32_t backgroundIndex, int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH, uint32_t* outEntryIndex) {
+    if (renderer != NULL && renderer->tileFastTable != NULL && renderer->tileEntries != NULL) {
+        if (backgroundIndex < 0 || srcW <= 0 || srcH <= 0) return NULL;
+        int16_t bg = (int16_t) backgroundIndex;
+        uint16_t sx = (uint16_t) srcX, sy = (uint16_t) srcY, sw = (uint16_t) srcW, sh = (uint16_t) srcH;
+        uint32_t h = N3DSRenderer_tileFastHash(bg, sx, sy, sw, sh) & renderer->tileFastMask;
+        for (;;) {
+            uint32_t slot = renderer->tileFastTable[h];
+            if (slot == 0u) return NULL;
+            N3DSTileAtlasEntry* e = &renderer->tileEntries[slot - 1u];
+            if (e->bgDef == bg && e->srcX == sx && e->srcY == sy && e->srcW == sw && e->srcH == sh) {
+                if (outEntryIndex != NULL) *outEntryIndex = slot - 1u;
+                return e;
+            }
+            h = (h + 1u) & renderer->tileFastMask;
+        }
+    }
     if (renderer == NULL || renderer->tileEntryMap == NULL || renderer->tileEntries == NULL) return NULL;
     if (backgroundIndex < 0 || srcW <= 0 || srcH <= 0) return NULL;
 
@@ -3494,6 +3807,14 @@ static void N3DSRenderer_prewarmRoomBlobCache(N3DSRenderer* renderer, Runner* ru
     if (roomIndex != UINT32_MAX) {
         N3DSRenderer_prewarmRoomManifestBlobCache(renderer, roomIndex, seenPages, &remainingBlobBytes);
         if (remainingBlobBytes == 0) goto done;
+        if (renderer->roomHints != NULL && roomIndex < renderer->roomHintRooms) {
+            const uint8_t* row = renderer->roomHints + (size_t) roomIndex * renderer->roomHintStride;
+            repeat(renderer->atlasPageCount, hintPage) {
+                if ((row[hintPage >> 3] & (1u << (hintPage & 7u))) == 0) continue;
+                (void) N3DSRenderer_prewarmPageBlobOnly(renderer, seenPages, (uint32_t) hintPage, &remainingBlobBytes);
+                if (remainingBlobBytes == 0) goto done;
+            }
+        }
     }
 
     repeat(8, i) {
@@ -3559,8 +3880,35 @@ void N3DSRenderer_prewarmRoom(Renderer* base, Runner* runner) {
     if (roomChanged && !renderer->isNew3DS) {
         renderer->pendingOld3DSAtlasFlush = true;
     }
+    if (roomChanged) {
+        N3DSRenderer_savePageHints(renderer);
+        DataWin* hintDw = renderer->base.dataWin;
+        renderer->hintRoomIndex = (hintDw != NULL && hintDw->room.rooms != NULL && room >= hintDw->room.rooms && room < hintDw->room.rooms + hintDw->room.count)
+            ? (uint32_t) (room - hintDw->room.rooms) : UINT32_MAX;
+        renderer->hintEpoch++;
+        if (renderer->roomHints != NULL && renderer->hintRoomIndex < renderer->roomHintRooms) {
+            const uint8_t* hintRow = renderer->roomHints + (size_t) renderer->hintRoomIndex * renderer->roomHintStride;
+            uint32_t known = 0;
+            repeat(renderer->roomHintStride, hintByte) {
+                uint8_t v = hintRow[hintByte];
+                while (v != 0) { known += v & 1u; v >>= 1; }
+            }
+            logInfo("N3DS: page hints: %lu pages known for this room\n", (unsigned long) known);
+        }
+    }
     renderer->lastPrewarmedRoom = room;
     N3DSRenderer_prewarmRoomBlobCache(renderer, runner);
+}
+
+static C3D_RenderTarget* N3DSRenderer_createScreenTarget(gfxScreen_t screen, gfx3dSide_t side) {
+    int height = screen == GFX_TOP ? GSP_SCREEN_HEIGHT_TOP : GSP_SCREEN_HEIGHT_BOTTOM;
+    C3D_RenderTarget* target = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, height, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+    if (target == NULL) return C2D_CreateScreenTarget(screen, side);
+    C3D_RenderTargetSetOutput(target, screen, side,
+        GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+        GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+        GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    return target;
 }
 
 static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
@@ -3571,9 +3919,12 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
         Matrix4f_identity(&base->gmlMatrices[mi]);
     }
     renderer->baseTPAGCount = dataWin != NULL ? dataWin->tpag.count : 0u;
-    renderer->topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    // Like C2D_CreateScreenTarget, but with a 16-bit depth buffer instead of 24+8: the game only needs depth to order its
+    // 0.5 and 1.0 layers, and the three buffers save about 540 KB of VRAM for the game's surfaces.
+    renderer->topTarget = N3DSRenderer_createScreenTarget(GFX_TOP, GFX_LEFT);
+    renderer->topTargetRight = N3DSRenderer_createScreenTarget(GFX_TOP, GFX_RIGHT);
 #ifndef N3DS_DISABLE_BOTTOM_SCREEN
-    renderer->bottomTarget = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    renderer->bottomTarget = N3DSRenderer_createScreenTarget(GFX_BOTTOM, GFX_LEFT);
 #endif
     renderer->blendEnabled = true;
     renderer->blendEquation = bm_normal;
@@ -3600,6 +3951,7 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
         N3DSRenderer_setStartupError(renderer, "Failed to load 3DS graphics atlas");
     }
     N3DSRenderer_buildDirectAssetMaps(renderer);
+    if (renderer->atlasLoaded && dataWin != NULL) N3DSRenderer_loadPageHints(renderer, dataWin->room.count);
     (void) N3DSRenderer_loadPackedDirectAssets(renderer);
     (void) N3DSRenderer_loadRoomManifest(renderer);
     renderer->atlasTraceMask = safeCalloc(renderer->atlasItemCount > 0 ? renderer->atlasItemCount : 1u, sizeof(uint8_t));
@@ -3624,6 +3976,9 @@ static void N3DSRenderer_init(Renderer* base, DataWin* dataWin) {
 
 static void N3DSRenderer_destroy(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+    N3DSRenderer_savePageHints(renderer);
+    free(renderer->roomHints);
+    renderer->roomHints = NULL;
     repeat(renderer->atlasPageCount, i) {
         N3DSRenderer_unloadPage(renderer, (uint32_t) i);
         N3DSRenderer_unloadPageBlob(renderer, (uint32_t) i);
@@ -3679,6 +4034,8 @@ static void N3DSRenderer_destroy(Renderer* base) {
     free(renderer->atlasFragments);
     free(renderer->tileEntries);
     hmfree(renderer->tileEntryMap);
+    free(renderer->tileFastTable);
+    renderer->tileFastTable = NULL;
     if (renderer->tileLayerChunkCaches != NULL) {
         size_t chunkCacheCount = arrlenu(renderer->tileLayerChunkCaches);
         repeat(chunkCacheCount, i) {
@@ -3692,6 +4049,9 @@ static void N3DSRenderer_destroy(Renderer* base) {
     }
     if (renderer->topTarget != NULL) {
         C3D_RenderTargetDelete(renderer->topTarget);
+    }
+    if (renderer->topTargetRight != NULL) {
+        C3D_RenderTargetDelete(renderer->topTargetRight);
     }
     free(renderer);
 }
@@ -4449,7 +4809,7 @@ static bool N3DSRenderer_drawPackedTileEntry(
 static void N3DSRenderer_getVisibleRoomRect(N3DSRenderer* renderer, float* left, float* top, float* right, float* bottom) {
     float targetW = 0.0f, targetH = 0.0f;
     N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
-    float ox = renderer->frameOffsetX + renderer->portOffsetX;
+    float ox = renderer->frameOffsetX + renderer->stereoShiftX + renderer->portOffsetX;
     float oy = renderer->frameOffsetY + renderer->portOffsetY;
     float sx = renderer->viewScaleX != 0.0f ? renderer->viewScaleX : 1.0f;
     float sy = renderer->viewScaleY != 0.0f ? renderer->viewScaleY : 1.0f;
@@ -4486,7 +4846,7 @@ static void N3DSRenderer_drawTile(Renderer* base, RoomTile* tile, float offsetX,
         N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
         float key[N3DS_TILE_CULL_KEY_SIZE] = {
             targetW, targetH, renderer->frameOffsetX, renderer->frameOffsetY, renderer->portOffsetX, renderer->portOffsetY,
-            renderer->viewScaleX, renderer->viewScaleY, (float) renderer->viewX, (float) renderer->viewY,
+            renderer->viewScaleX, renderer->viewScaleY, (float) renderer->viewX, (float) renderer->viewY, renderer->stereoShiftX,
         };
         if (memcmp(key, renderer->tileCullKey, sizeof(key)) != 0) {
             memcpy(renderer->tileCullKey, key, sizeof(key));
@@ -4647,12 +5007,20 @@ static void N3DSRenderer_drawTiled(Renderer* base, int32_t tpagIndex, float orig
     float tileGameW = (float) cropW * xscale;
     float tileGameH = (float) cropH * yscale;
 
+    float viewLeft, viewTop, viewRight, viewBottom;
+    N3DSRenderer_getVisibleRoomRect(renderer, &viewLeft, &viewTop, &viewRight, &viewBottom);
+    // The picture can reach past the room's sides (AM2R's 400-wide view of a 320-wide room, as in the intro, and a far
+    // layer moved for one eye): the repeats cover all of it, not only the room, or strips at the screen's edges show
+    // the layer or not depending on where the pattern has scrolled to.
+    if (tileX) {
+        if (startX > viewLeft) startX -= ceilf((startX - viewLeft) / tileW) * tileW;
+        if (viewRight > endX) endX = viewRight;
+    }
+
     int32_t tilesX = tileX ? ((int32_t) ((endX - startX) / tileW) + 1) : 1;
     int32_t tilesY = tileY ? ((int32_t) ((endY - startY) / tileH) + 1) : 1;
     if (tilesX <= 0 || tilesY <= 0) return;
 
-    float viewLeft, viewTop, viewRight, viewBottom;
-    N3DSRenderer_getVisibleRoomRect(renderer, &viewLeft, &viewTop, &viewRight, &viewBottom);
     int32_t startTileX = 0;
     int32_t endTileX = tilesX;
     int32_t startTileY = 0;
@@ -5231,15 +5599,393 @@ static void N3DSRenderer_fillTargetOpaque(N3DSRenderer* renderer, u32 rgba) {
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     renderer->appliedBlendKey = 0;
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    gInOwnClear = true;
     C2D_DrawRectSolid(0.0f, 0.0f, 0.5f, w, h, rgba);
+    gInOwnClear = false;
     C2D_Flush();
     N3DSRenderer_applyBlendState(renderer);
     N3DSRenderer_applyAlphaState(renderer);
+    if (renderer->activeSceneTarget == N3DS_SCENE_TARGET_SURFACE) N3DSHook_targetCleared(gHookTarget, (rgba >> 24) == 0u, rgba == 0u);
+}
+
+// ===[ citro2d hooks ]===
+// Every citro2d draw and target change goes through these (-Wl,--wrap, cmake/n3ds.cmake): for the deferred screen
+// clear below and the profiler's fill counter (n3ds_fill.c).
+//
+// Deferred screen clear: AM2R clears the screen to black every frame (Post Draw) and then draws its picture over all
+// of it, so the clear is a whole screen of GPU work that is never seen (twice in 3D). A black clear of a top screen
+// waits instead: if the next draw is an image over the whole screen, untinted, with the normal blend and no alpha
+// test, that image is drawn with its destination factor zero (source * alpha + nothing), which is exactly what it
+// would have made over black, and the clear is dropped. Anything else draws the clear first.
+bool __real_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint);
+bool __real_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3);
+bool __real_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth);
+bool __real_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float thickness, float depth);
+bool __real_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3);
+void __real_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, float z, float scaleX, float scaleY, ...);
+void __real_C2D_TargetClear(C3D_RenderTarget* target, u32 color);
+void __real_C2D_SceneSize(u32 width, u32 height, bool tilt);
+bool __real_C3D_FrameDrawOn(C3D_RenderTarget* target);
+
+static N3DSRenderer* gHookRenderer = NULL;
+static C3D_RenderTarget* gHookTarget = NULL;
+static float gHookTargetW = 400.0f, gHookTargetH = 240.0f;
+static C3D_RenderTarget* gPendingClearTarget = NULL; // a top screen target with a black clear still to draw
+static u32 gPendingClearRgba = 0;
+static uint32_t gDroppedClears = 0;
+static bool gDeferScreenClears = true;
+
+static void N3DSHook_drawPendingClear(void) {
+    if (gPendingClearTarget == NULL) return;
+    gPendingClearTarget = NULL;
+    N3DSRenderer* renderer = gHookRenderer;
+    C2D_Flush();
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    __real_C2D_DrawRectangle(0.0f, 0.0f, 0.5f, gHookTargetW, gHookTargetH, gPendingClearRgba, gPendingClearRgba,
+        gPendingClearRgba, gPendingClearRgba);
+    C2D_Flush();
+    if (renderer != NULL) {
+        renderer->appliedBlendKey = 0;
+        N3DSRenderer_applyBlendState(renderer);
+        N3DSRenderer_applyAlphaState(renderer);
+    }
+}
+
+// Drawn-area tracking: a render target cleared to transparent (draw_clear_alpha(0, 0), a new surface) remembers the
+// box around everything drawn into it since. Drawing it then only draws that box: the rest is see-through. AM2R's HUD
+// surface covers the whole screen but holds a strip at the top. Every write to a render target goes through these
+// hooks (draws; C2D_TargetClear; the 3D layer's C3D_RenderTargetClear calls N3DSHook_forgetTarget), and a deleted
+// texture or target is forgotten, so the box can only be too big, never too small.
+// The blend and alpha test citro3d has now (set only through these, wrapped).
+void __real_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr, GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha);
+void __real_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref);
+static GPU_BLENDEQUATION gBlendEq = GPU_BLEND_ADD;
+static GPU_BLENDFACTOR gBlendSrc = GPU_SRC_ALPHA, gBlendDst = GPU_ONE_MINUS_SRC_ALPHA;
+static GPU_BLENDFACTOR gBlendSrcA = GPU_SRC_ALPHA, gBlendDstA = GPU_ONE_MINUS_SRC_ALPHA;
+static bool gAlphaTestOn = false;
+
+void __wrap_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr, GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha) {
+    gBlendEq = colorEq == alphaEq ? colorEq : (GPU_BLENDEQUATION) 0xFF;
+    gBlendSrc = srcClr;
+    gBlendDst = dstClr;
+    gBlendSrcA = srcAlpha;
+    gBlendDstA = dstAlpha;
+    __real_C3D_AlphaBlend(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
+}
+
+void __wrap_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref) {
+    gAlphaTestOn = enable && function != GPU_ALWAYS;
+    __real_C3D_AlphaTest(enable, function, ref);
+}
+
+#define N3DS_DRAWN_MAX 32
+typedef struct {
+    C3D_RenderTarget* target; // NULL: free
+    void* buf;
+    float x0, y0, x1, y1;     // empty while x1 <= x0
+    bool blackClear;          // cleared to (0, 0, 0, 0), not just alpha 0 (AM2R clears Samus's surface to blue, alpha 0)
+} N3DSDrawnArea;
+static N3DSDrawnArea gDrawn[N3DS_DRAWN_MAX];
+static uint32_t gDrawnNext = 0;
+static bool gInOwnClear = false;
+static bool gTrackDrawnAreas = true;
+
+static N3DSDrawnArea* N3DSHook_findDrawn(C3D_RenderTarget* target) {
+    if (target == NULL) return NULL;
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].target == target && gDrawn[i].buf == target->frameBuf.colorBuf) return &gDrawn[i];
+    }
+    return NULL;
+}
+
+static void N3DSHook_forgetTarget(C3D_RenderTarget* target) {
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].target == target) gDrawn[i].target = NULL;
+    }
+}
+
+static void N3DSHook_forgetBuffer(const void* buf) {
+    if (buf == NULL) return;
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].buf == buf) gDrawn[i].target = NULL;
+    }
+}
+
+// After a clear of the whole target: see-through (start a new box) or not (no box).
+static void N3DSHook_targetCleared(C3D_RenderTarget* target, bool transparent, bool black) {
+    if (target == NULL || target->linked) return; // the screens are never drawn from
+    N3DSDrawnArea* area = N3DSHook_findDrawn(target);
+    if (!transparent || !gTrackDrawnAreas) {
+        if (area != NULL) area->target = NULL;
+        return;
+    }
+    if (area == NULL) {
+        area = &gDrawn[gDrawnNext];
+        gDrawnNext = (gDrawnNext + 1u) % N3DS_DRAWN_MAX;
+    }
+    area->target = target;
+    area->buf = target->frameBuf.colorBuf;
+    area->x0 = area->y0 = 0.0f;
+    area->x1 = area->y1 = -1.0f;
+    area->blackClear = black;
+}
+
+// A draw into the current target covering this box (in its pixels); unknown: no box anymore.
+static void N3DSHook_drew(bool known, float x0, float y0, float x1, float y1) {
+    if (gInOwnClear || gHookTarget == NULL || gHookTarget->linked) return;
+    N3DSDrawnArea* area = N3DSHook_findDrawn(gHookTarget);
+    if (area == NULL) return;
+    if (!known) {
+        area->target = NULL;
+        return;
+    }
+    if (area->x1 <= area->x0) {
+        area->x0 = x0; area->y0 = y0; area->x1 = x1; area->y1 = y1;
+    } else {
+        if (x0 < area->x0) area->x0 = x0;
+        if (y0 < area->y0) area->y0 = y0;
+        if (x1 > area->x1) area->x1 = x1;
+        if (y1 > area->y1) area->y1 = y1;
+    }
+}
+
+static void N3DSHook_drewImage(const C2D_DrawParams* params) {
+    if (params == NULL) {
+        N3DSHook_drew(false, 0, 0, 0, 0);
+        return;
+    }
+    // citro2d's quad (C2Di_CalcQuad): from -center, |w| x |h| (a negative size flips the texture, not the quad),
+    // turned by the angle about pos, then moved to pos.
+    float w = fabsf(params->pos.w), h = fabsf(params->pos.h);
+    if (params->angle != 0.0f) {
+        float rx = fabsf(params->center.x) + w, ry = fabsf(params->center.y) + h;
+        float r = sqrtf(rx * rx + ry * ry);
+        N3DSHook_drew(true, params->pos.x - r, params->pos.y - r, params->pos.x + r, params->pos.y + r);
+        return;
+    }
+    float x0 = params->pos.x - params->center.x, y0 = params->pos.y - params->center.y;
+    N3DSHook_drew(true, x0, y0, x0 + w, y0 + h);
+}
+
+// Drawing a see-through target: only the box drawn into it. True when that took care of the draw.
+static bool N3DSHook_drawDrawnPart(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint, bool* drawn) {
+    if (img.tex == NULL || img.subtex == NULL || params == NULL || params->angle != 0.0f || params->pos.w <= 0.0f ||
+        params->pos.h <= 0.0f) {
+        return false;
+    }
+    if (gBlendEq != GPU_BLEND_ADD || (gBlendDst != GPU_ONE_MINUS_SRC_ALPHA && gBlendDst != GPU_ONE) ||
+        (gBlendDstA != GPU_ONE_MINUS_SRC_ALPHA && gBlendDstA != GPU_ONE)) {
+        return false;
+    }
+    N3DSDrawnArea* area = NULL;
+    for (int i = 0; i < N3DS_DRAWN_MAX; i++) {
+        if (gDrawn[i].target != NULL && gDrawn[i].buf == img.tex->data && gDrawn[i].target->frameBuf.colorBuf == img.tex->data) {
+            area = &gDrawn[i];
+            break;
+        }
+    }
+    if (area == NULL) return false;
+    // Only where a see-through pixel leaves the destination as it is: the destination kept (scaled by 1 - its alpha,
+    // 0, or by 1; a copy, which replaces, isn't), and nothing added: its colour scaled by its alpha (0), or itself
+    // black and untinted.
+    if (gBlendSrc != GPU_SRC_ALPHA && !(area->blackClear && tint == NULL)) return false;
+    const Tex3DS_SubTexture* sub = img.subtex;
+    float texW = (float) img.tex->width, texH = (float) img.tex->height;
+    // The image's part of the texture, in texture pixels from the top-left (v = 1 is the top row).
+    float sx0 = sub->left * texW, sx1 = sub->right * texW, sy0 = (1.0f - sub->top) * texH, sy1 = (1.0f - sub->bottom) * texH;
+    if (sx1 <= sx0 || sy1 <= sy0) return false; // flipped: leave it
+    *drawn = true;
+    if (area->x1 <= area->x0) return true; // nothing in it
+    // The box, a pixel bigger (filtering), on whole pixels.
+    float bx0 = floorf(area->x0) - 1.0f, by0 = floorf(area->y0) - 1.0f, bx1 = ceilf(area->x1) + 1.0f, by1 = ceilf(area->y1) + 1.0f;
+    float cx0 = sx0 > bx0 ? sx0 : bx0, cy0 = sy0 > by0 ? sy0 : by0, cx1 = sx1 < bx1 ? sx1 : bx1, cy1 = sy1 < by1 ? sy1 : by1;
+    if (cx1 <= cx0 || cy1 <= cy0) return true;
+    if (cx0 == sx0 && cy0 == sy0 && cx1 == sx1 && cy1 == sy1) return false; // all of it: as it was
+    float kx = params->pos.w / (sx1 - sx0), ky = params->pos.h / (sy1 - sy0);
+    Tex3DS_SubTexture part = *sub;
+    part.width = (u16) (cx1 - cx0);
+    part.height = (u16) (cy1 - cy0);
+    part.left = cx0 / texW;
+    part.right = cx1 / texW;
+    part.top = 1.0f - cy0 / texH;
+    part.bottom = 1.0f - cy1 / texH;
+    C2D_Image partImage = { .tex = img.tex, .subtex = &part };
+    C2D_DrawParams partParams = *params;
+    partParams.pos.x = params->pos.x - params->center.x + (cx0 - sx0) * kx;
+    partParams.pos.y = params->pos.y - params->center.y + (cy0 - sy0) * ky;
+    partParams.pos.w = (cx1 - cx0) * kx;
+    partParams.pos.h = (cy1 - cy0) * ky;
+    partParams.center.x = partParams.center.y = 0.0f;
+    N3DSHook_drewImage(&partParams);
+    *drawn = __real_C2D_DrawImage(partImage, &partParams, tint);
+    return true;
+}
+
+void __real_C3D_TexDelete(C3D_Tex* tex);
+void __real_C3D_RenderTargetDelete(C3D_RenderTarget* target);
+
+void __wrap_C3D_TexDelete(C3D_Tex* tex) {
+    N3DSRenderer_gpuBarrier();
+    if (tex != NULL) N3DSHook_forgetBuffer(tex->data);
+    __real_C3D_TexDelete(tex);
+}
+
+void __wrap_C3D_RenderTargetDelete(C3D_RenderTarget* target) {
+    N3DSRenderer_gpuBarrier();
+    N3DSHook_forgetTarget(target);
+    __real_C3D_RenderTargetDelete(target);
+}
+
+void __wrap_C2D_SceneSize(u32 width, u32 height, bool tilt) {
+    gHookTargetW = (float) (tilt ? height : width);
+    gHookTargetH = (float) (tilt ? width : height);
+#ifdef N3DS_FRAME_PROFILER
+    N3DSFill_onSceneSize(width, height, tilt);
+#endif
+    __real_C2D_SceneSize(width, height, tilt);
+}
+
+bool __wrap_C3D_FrameDrawOn(C3D_RenderTarget* target) {
+    // Still on the old target: its clear goes there before the switch.
+    if (gPendingClearTarget != NULL && gPendingClearTarget != target) N3DSHook_drawPendingClear();
+    gHookTarget = target;
+    bool ok = __real_C3D_FrameDrawOn(target);
+    // A new target draws everywhere until told otherwise (N3DSHook_scissorToUsed).
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    return ok;
+}
+
+// A surface's texture is a power of two (512x256 for a 426x240 surface): the GPU need not fill the part GML never
+// sees (a full-view quad covers it too). The image's top rows are the texture's last ones (fillSubTexture).
+static void N3DSHook_scissorToUsed(C3D_RenderTarget* target, int32_t usedW, int32_t usedH) {
+    if (!gScissorSurfaces || target == NULL || usedW <= 0 || usedH <= 0) return;
+    u32 texW = target->frameBuf.width, texH = target->frameBuf.height;
+    if ((u32) usedW >= texW && (u32) usedH >= texH) return;
+    if ((u32) usedW > texW) usedW = (int32_t) texW;
+    if ((u32) usedH > texH) usedH = (int32_t) texH;
+    C2D_Flush();
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, texH - (u32) usedH, (u32) usedW, texH);
+#ifdef N3DS_FRAME_PROFILER
+    N3DSFill_onScissor((float) usedW, (float) usedH);
+#endif
+}
+
+bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {
+    if (gPendingClearTarget == NULL) {
+        bool drawn = false;
+        if (N3DSHook_drawDrawnPart(img, params, tint, &drawn)) return drawn;
+    }
+#ifdef N3DS_FRAME_PROFILER
+    N3DSFill_onImage(img, params);
+#endif
+    N3DSHook_drewImage(params);
+    if (gPendingClearTarget != NULL) {
+        N3DSRenderer* renderer = gHookRenderer;
+        bool covers = false;
+        if (params != NULL && params->angle == 0.0f && params->pos.w > 0.0f && params->pos.h > 0.0f) {
+            float x0 = params->pos.x - params->center.x, y0 = params->pos.y - params->center.y;
+            covers = x0 <= 0.01f && y0 <= 0.01f && x0 + params->pos.w >= gHookTargetW - 0.01f &&
+                y0 + params->pos.h >= gHookTargetH - 0.01f;
+        }
+        bool normal = gBlendEq == GPU_BLEND_ADD && gBlendDst == GPU_ONE_MINUS_SRC_ALPHA;
+        if (covers && tint == NULL && normal && !gAlphaTestOn && renderer != NULL) {
+            gPendingClearTarget = NULL;
+            gDroppedClears++;
+            C2D_Flush();
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, gBlendSrc, GPU_ZERO, gBlendSrcA, GPU_ZERO);
+            bool drawn = __real_C2D_DrawImage(img, params, tint);
+            C2D_Flush();
+            renderer->appliedBlendKey = 0;
+            N3DSRenderer_applyBlendState(renderer);
+            N3DSRenderer_applyAlphaState(renderer);
+            return drawn;
+        }
+        N3DSHook_drawPendingClear();
+    }
+    return __real_C2D_DrawImage(img, params, tint);
+}
+
+bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
+#ifdef N3DS_FRAME_PROFILER
+    N3DSFill_onRect(x, y, w, h);
+#endif
+    {
+        float x0 = w < 0.0f ? x + w : x, y0 = h < 0.0f ? y + h : y;
+        N3DSHook_drew(true, x0, y0, x0 + fabsf(w), y0 + fabsf(h));
+    }
+    N3DSHook_drawPendingClear();
+    return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
+}
+
+bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth) {
+#ifdef N3DS_FRAME_PROFILER
+    N3DSFill_onTriangle(x0, y0, x1, y1, x2, y2);
+#endif
+    N3DSHook_drew(true, fminf(x0, fminf(x1, x2)), fminf(y0, fminf(y1, y2)), fmaxf(x0, fmaxf(x1, x2)), fmaxf(y0, fmaxf(y1, y2)));
+    N3DSHook_drawPendingClear();
+    return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
+}
+
+bool __wrap_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float thickness, float depth) {
+    float t = fabsf(thickness);
+    N3DSHook_drew(true, fminf(x0, x1) - t, fminf(y0, y1) - t, fmaxf(x0, x1) + t, fmaxf(y0, y1) + t);
+    N3DSHook_drawPendingClear();
+    return __real_C2D_DrawLine(x0, y0, clr0, x1, y1, clr1, thickness, depth);
+}
+
+bool __wrap_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
+    float ex0 = w < 0.0f ? x + w : x, ey0 = h < 0.0f ? y + h : y;
+    N3DSHook_drew(true, ex0, ey0, ex0 + fabsf(w), ey0 + fabsf(h));
+    N3DSHook_drawPendingClear();
+    return __real_C2D_DrawEllipse(x, y, z, w, h, clr0, clr1, clr2, clr3);
+}
+
+void __wrap_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, float z, float scaleX, float scaleY, ...) {
+    N3DSHook_drawPendingClear();
+    if (text != NULL) {
+        // Its box, as wide again on each side for the alignments (right, centred, justified).
+        float tw = 0.0f, th = 0.0f;
+        C2D_TextGetDimensions(text, fabsf(scaleX), fabsf(scaleY), &tw, &th);
+        N3DSHook_drew(true, x - tw - 2.0f, y - 2.0f, x + tw + 2.0f, y + th + 2.0f);
+    } else {
+        N3DSHook_drew(false, 0, 0, 0, 0);
+    }
+    // The optional arguments, in citro2d's order: the colour (C2D_WithColor), then the wrap width (C2D_WordWrap).
+    va_list va;
+    va_start(va, scaleY);
+    u32 color = (flags & C2D_WithColor) ? va_arg(va, u32) : 0u;
+    float wrap = (flags & C2D_WordWrap) ? (float) va_arg(va, double) : 0.0f;
+    va_end(va);
+    if ((flags & C2D_WithColor) && (flags & C2D_WordWrap)) __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY, color, wrap);
+    else if (flags & C2D_WithColor) __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY, color);
+    else if (flags & C2D_WordWrap) __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY, wrap);
+    else __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY);
+}
+
+void __wrap_C2D_TargetClear(C3D_RenderTarget* target, u32 color) {
+    if (gPendingClearTarget == target) gPendingClearTarget = NULL; // cleared anyway
+    else N3DSHook_drawPendingClear();
+    N3DSRenderer_beforeGxCommand();
+    __real_C2D_TargetClear(target, color);
+    N3DSHook_targetCleared(target, (color >> 24) == 0u, color == 0u);
 }
 
 static void N3DSRenderer_clearScreen(Renderer* base, uint32_t color, float alpha) {
     N3DS_ZONE(N3DS_ZONE_TARGET);
-    N3DSRenderer_fillTargetOpaque((N3DSRenderer*) base, N3DSRenderer_makeColor(color, alpha));
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    u32 rgba = N3DSRenderer_makeColor(color, alpha);
+    bool topScreen = renderer->activeSceneTarget == N3DS_SCENE_TARGET_TOP && gHookTarget != NULL &&
+        (gHookTarget == renderer->topTarget || gHookTarget == renderer->topTargetRight);
+    if (gDeferScreenClears && topScreen && rgba == C2D_Color32(0, 0, 0, 255)) {
+        N3DSHook_drawPendingClear();
+        N3DSRenderer_flushC2DQueue(renderer);
+        gHookRenderer = renderer;
+        gPendingClearTarget = gHookTarget;
+        gPendingClearRgba = rgba;
+        return;
+    }
+    N3DSRenderer_fillTargetOpaque(renderer, rgba);
 }
 
 // ===[ Surfaces ]===
@@ -5262,6 +6008,7 @@ static N3DSSurface* N3DSRenderer_getSurface(N3DSRenderer* renderer, int32_t surf
 // textures are queued here and deleted between frames, two frames later (the GPU may still be reading them).
 static void N3DSRenderer_releaseSurfaceTexture(N3DSRenderer* renderer, N3DSSurface* surface) {
     N3DSRenderer_flushC2DQueue(renderer);
+    N3DSStereo_releaseRight(renderer, surface);
     if (surface->target == NULL && surface->texture.data == NULL) return;
     N3DSDeferredSurfaceFree pending = { .target = surface->target, .texture = surface->texture, .frame = renderer->frameSequence };
     arrput(renderer->deferredSurfaceFrees, pending);
@@ -5304,6 +6051,26 @@ void N3DSRenderer_collectGarbage(Renderer* base, bool all) {
         for (ptrdiff_t i = 0; i < arrlen(renderer->surfacePool); i++) N3DSRenderer_deleteSurfaceTexture(&renderer->surfacePool[i]);
         arrsetlen(renderer->surfacePool, 0);
     }
+}
+
+// Frees the VRAM of textures waiting out their two frames (a room's surfaces freed at its end) now: the allocation
+// that needs the room is queued behind the GPU's reads of them, which is safe because VRAM is only ever written by
+// the GPU. Their render targets go after the frame. Returns true when it freed anything.
+static bool N3DSRenderer_releaseDeferredNow(N3DSRenderer* renderer) {
+    bool freed = false;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->deferredSurfaceFrees);) {
+        N3DSDeferredSurfaceFree* pending = &renderer->deferredSurfaceFrees[i];
+        if (pending->texture.data == NULL) {
+            i++;
+            continue;
+        }
+        C3D_TexDelete(&pending->texture);
+        memset(&pending->texture, 0, sizeof(pending->texture));
+        if (pending->target != NULL) arrput(renderer->orphanTargets, pending->target);
+        arrdelswap(renderer->deferredSurfaceFrees, i);
+        freed = true;
+    }
+    return freed;
 }
 
 static bool N3DSRenderer_takePooledSurface(N3DSRenderer* renderer, N3DSSurface* surface, uint16_t texW, uint16_t texH, GPU_TEXCOLOR fmt) {
@@ -5374,8 +6141,26 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
     // only part of the screen once VRAM was short (rm_a3b08, rm_a6b10 on hardware, where the banks split VRAM).
     int32_t fullW = backedW, fullH = backedH;
     bool scaleOnShrink = width <= 1024 && height <= 1024;
-    bool ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
-    GPU_TEXCOLOR fmt = GPU_RGBA8;
+    // The room-transition snapshot (618x256 -> a 1024x256 texture, 1 MB at RGBA8) stays alive for the whole next room
+    // and left too little VRAM for the 426x240 game surface, which then dropped to 1-bit alpha and lost the soft edges
+    // of sprites (the cut-off life orb in rm_a0h06). The snapshot is opaque, so it goes in 16 bits from the start.
+    bool wide = width > 512 && width <= 1024 && height <= 512;
+    bool ok = wide && N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
+    GPU_TEXCOLOR fmt = wide && ok ? GPU_RGBA5551 : GPU_RGBA8;
+    if (!ok) ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+    // Short of VRAM: the textures of the last room's surfaces are still waiting to be freed, and the 3D mode's
+    // right-eye copies hold a lot. Both go before this surface settles for 1-bit alpha (the game surface did, and
+    // the soft edges of sprites came out cut).
+    if (!ok && N3DSRenderer_releaseDeferredNow(renderer)) {
+        ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+    }
+    if (!ok && width >= 400 && width <= 512) {
+        for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+            if (&renderer->surfaces[i] != surface) N3DSStereo_releaseRight(renderer, &renderer->surfaces[i]);
+        }
+        N3DSRenderer_releaseDeferredNow(renderer);
+        ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
+    }
     while (!ok) {
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA5551);
         if (ok) {
@@ -5389,7 +6174,7 @@ static bool N3DSRenderer_allocSurfaceTexture(N3DSRenderer* renderer, N3DSSurface
         if (backedH > texH) backedH = texH;
         ok = N3DSRenderer_allocSurfaceTarget(renderer, surface, texW, texH, GPU_RGBA8);
     }
-    if (ok && (fmt != GPU_RGBA8 || backedW < fullW || backedH < fullH)) {
+    if (ok && ((fmt != GPU_RGBA8 && !wide) || backedW < fullW || backedH < fullH)) {
         logWarn("N3DS: surface %dx%d stores %dx%d at %s (VRAM)%s\n", (int) width, (int) height, (int) backedW, (int) backedH,
             fmt == GPU_RGBA8 ? "RGBA8" : "RGBA5551", scaleOnShrink && (backedW < fullW || backedH < fullH) ? ", scaled to the whole surface" : "");
     }
@@ -5461,6 +6246,8 @@ static int32_t N3DSRenderer_createSurface(Renderer* base, int32_t width, int32_t
     memset(surface, 0, sizeof(*surface));
     if (!N3DSRenderer_allocSurfaceTexture(renderer, surface, width, height)) return -1;
     surface->exists = true;
+    surface->lastReadFrame = renderer->frameSequence; // a new surface counts as read: it is likely to be soon
+    surface->rightReadFrame = renderer->frameSequence;
     static uint32_t createLogs = 0;
 #ifdef N3DS_FRAME_PROFILER
     createLogs = 0;
@@ -5533,11 +6320,14 @@ static void N3DSRenderer_bindTarget(N3DSRenderer* renderer, int32_t surfaceID, b
         renderer->targetH = renderer->hostOnBottom ? N3DS_BOTTOM_HEIGHT : N3DS_TOP_HEIGHT;
         N3DSRenderer_sceneBeginTarget(renderer, renderer->hostOnBottom ? N3DS_SCENE_TARGET_BOTTOM : N3DS_SCENE_TARGET_TOP, true);
     } else {
+        N3DSStereo_onBindSurface(renderer, surface);
         renderer->currentTargetSurface = surfaceID;
         renderer->targetW = (float) surface->width;
         renderer->targetH = (float) surface->height;
         C2D_SceneBegin(surface->target);
         renderer->activeSceneTarget = N3DS_SCENE_TARGET_SURFACE;
+        N3DSHook_scissorToUsed(surface->target, (int32_t) ceilf((float) surface->backedW * surface->storeScaleX),
+            (int32_t) ceilf((float) surface->backedH * surface->storeScaleY));
     }
     renderer->frameScaleX = 1.0f;
     renderer->frameScaleY = 1.0f;
@@ -5703,10 +6493,6 @@ void N3DSRenderer_setHostScreenBottom(Renderer* base, bool bottom) {
 #define N3DS_FROZEN_TEX_W 512
 #define N3DS_FROZEN_TEX_H 256
 
-static inline uint32_t N3DSRenderer_morton(uint32_t x, uint32_t y) {
-    return (x & 1u) | ((y & 1u) << 1) | ((x & 2u) << 1) | ((y & 2u) << 2) | ((x & 4u) << 2) | ((y & 4u) << 3);
-}
-
 // Copies the top screen's color buffer (the last finished frame: call right after C3D_FrameBegin, before anything
 // clears it) into a texture. The color buffer is the screen rotated 90 degrees in 8x8 Morton tiles; textures are
 // 8x8 Morton tiles, first row at the top.
@@ -5740,6 +6526,9 @@ static bool N3DSRenderer_copyScreen(C3D_RenderTarget* target, uint32_t w, uint32
 bool N3DSRenderer_captureFrozenTop(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     renderer->frozenTopValid = N3DSRenderer_copyScreen(renderer->topTarget, N3DS_TOP_WIDTH, N3DS_TOP_HEIGHT, &renderer->frozenTop, &renderer->frozenTopSubtex);
+    // The last frame was in 3D: the right eye's picture is kept too, so the pause stays in 3D.
+    renderer->frozenTopRightValid = renderer->frozenTopValid && N3DSStereo_lastFrameShown() &&
+        N3DSRenderer_copyScreen(renderer->topTargetRight, N3DS_TOP_WIDTH, N3DS_TOP_HEIGHT, &renderer->frozenTopRight, &renderer->frozenTopRightSubtex);
     return renderer->frozenTopValid;
 }
 
@@ -5762,6 +6551,36 @@ void N3DSRenderer_dropFrozenTop(Renderer* base) {
     renderer->frozenTopValid = false;
     if (renderer->frozenTop.data != NULL) C3D_TexDelete(&renderer->frozenTop);
     memset(&renderer->frozenTop, 0, sizeof(renderer->frozenTop));
+    renderer->frozenTopRightValid = false;
+    if (renderer->frozenTopRight.data != NULL) C3D_TexDelete(&renderer->frozenTopRight);
+    memset(&renderer->frozenTopRight, 0, sizeof(renderer->frozenTopRight));
+}
+
+// The top screen's overlays for the right eye: between begin (true when the top screen is in 3D this frame) and end,
+// top-screen drawing goes to the right eye. frozen: the pause screen's frozen frame is shown (its right eye is
+// drawn by N3DSRenderer_drawFrozenTop then, if it has one: 3D on, the slider up).
+bool N3DSRenderer_beginRightEyeOverlay(Renderer* base, bool frozen) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (renderer->topTargetRight == NULL) return false;
+    if (frozen) {
+        bool show = renderer->frozenTopRightValid && N3DSRenderer_stereoEnabled() && N3DSInput_sliderState() > 0.01f;
+        N3DSStereo_setShown(show);
+        if (!show) return false;
+    } else if (!N3DSStereo_lastFrameShown()) {
+        return false;
+    }
+    N3DSRenderer_flushC2DQueue(renderer);
+    if (frozen) N3DSStereo_swapFrozen(renderer);
+    else N3DSStereo_swapTop(renderer);
+    return true;
+}
+
+void N3DSRenderer_endRightEyeOverlay(Renderer* base, bool frozen) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    C2D_Flush();
+    N3DSRenderer_flushC2DQueue(renderer);
+    if (frozen) N3DSStereo_swapFrozen(renderer);
+    else N3DSStereo_swapTop(renderer);
 }
 
 // Plain citro2d drawing in a screen's pixels, outside the game's own mapping (overlays drawn after the game). Draw
@@ -5802,6 +6621,19 @@ void N3DSRenderer_drawFrozenTop(Renderer* base) {
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     renderer->appliedBlendKey = 0;
     C2D_Image image = { .tex = &renderer->frozenTop, .subtex = &renderer->frozenTopSubtex };
+    C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
+    N3DSRenderer_endScreenOverlay(base);
+}
+
+// The kept right-eye picture, from its own texture struct. (The pause screen's way, swapping the two structs, leaves
+// citro2d drawing the left picture again: it only rebinds a texture when the pointer changes.)
+static void N3DSRenderer_drawFrozenTopRightPicture(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (!renderer->frozenTopRightValid) return;
+    N3DSRenderer_beginScreenOverlay(base, true);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    renderer->appliedBlendKey = 0;
+    C2D_Image image = { .tex = &renderer->frozenTopRight, .subtex = &renderer->frozenTopRightSubtex };
     C2D_DrawImageAt(image, 0.0f, 0.0f, 0.5f, NULL, 1.0f, 1.0f);
     N3DSRenderer_endScreenOverlay(base);
 }
@@ -6028,6 +6860,8 @@ static N3DSSurface* N3DSRenderer_feedbackCopy(Renderer* base, int32_t surfaceID)
     return copy;
 }
 
+static uint32_t gTopPictureFrame; // the last frame that drew a picture over the whole top screen
+
 static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color, float alpha) {
     N3DS_ZONE(N3DS_ZONE_SURFACE_DRAW);
     N3DSRenderer* renderer = (N3DSRenderer*) base;
@@ -6040,11 +6874,52 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
     }
 #endif
     if (surface == NULL) return;
+    if (renderer->activeSceneTarget == N3DS_SCENE_TARGET_TOP) {
+        // A picture that fills the top screen: a frame without one shows the kept picture (N3DSRenderer_holdTopPicture).
+        float w = (float) (srcWidth < 0 ? surface->width : srcWidth) * fabsf(xscale);
+        float h = (float) (srcHeight < 0 ? surface->height : srcHeight) * fabsf(yscale);
+        if (w >= 396.0f && h >= 236.0f && angleDeg == 0.0f) gTopPictureFrame = renderer->frameSequence;
+    }
     if (surfaceID == renderer->currentTargetSurface) {
         surface = N3DSRenderer_feedbackCopy(base, surfaceID);
         if (surface == NULL) return;
     }
     N3DSRenderer_drawSurfaceRegion(base, surface, srcLeft, srcTop, srcWidth, srcHeight, x, y, xscale, yscale, angleDeg, color, alpha);
+}
+
+// The frame of a room change (its step has asked for one): the top screen as the frame before left it is kept, in case
+// this frame draws no picture of its own (AM2R's last frame of a room draws none: the transition takes its snapshot
+// instead, which would leave a black frame between the room and its fade-out).
+static uint32_t gHoldCapturedFrame;
+
+void N3DSRenderer_captureHoldPicture(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (!N3DSRenderer_captureFrozenTop(base)) return;
+    gHoldCapturedFrame = renderer->frameSequence + 1u; // the frame about to begin
+}
+
+static bool gHoldKeep;
+
+// While on, every frame shows the kept picture (the title screen's transition draws its snapshot flat).
+void N3DSRenderer_holdKeepPicture(bool on) {
+    gHoldKeep = on;
+}
+
+// A frame that drew no picture on the top screen shows the kept picture instead (both eyes).
+void N3DSRenderer_holdTopPicture(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (renderer->hostOnBottom) return;
+    if (gHoldKeep) {
+        if (!renderer->frozenTopValid) return;
+    } else if (gHoldCapturedFrame != renderer->frameSequence || gTopPictureFrame == renderer->frameSequence) {
+        return;
+    }
+    gHoldCapturedFrame = 0;
+    N3DSRenderer_drawFrozenTop(base);
+    if (renderer->frozenTopRightValid && N3DSRenderer_beginRightEyeOverlay(base, false)) {
+        N3DSRenderer_drawFrozenTopRightPicture(base);
+        N3DSRenderer_endRightEyeOverlay(base, false);
+    }
 }
 
 static void N3DSRenderer_drawSurfaceColor(Renderer* base, int32_t surfaceID, int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight, float x, float y, float xscale, float yscale, float angleDeg, uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4, float alpha) {
@@ -6353,8 +7228,22 @@ C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* base) {
     return base != NULL ? ((N3DSRenderer*) base)->topTarget : NULL;
 }
 
+// The right eye's top screen, when the last frame was shown in 3D (else NULL).
+C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* base) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    return renderer != NULL && N3DSStereo_lastFrameShown() ? renderer->topTargetRight : NULL;
+}
+
+static int32_t N3DSRenderer_tileBatchKey(Renderer* base, RoomTile* tile) {
+    N3DSRenderer* renderer = (N3DSRenderer*) base;
+    N3DSTileAtlasEntry* entry = N3DSRenderer_findTileEntry(renderer, tile);
+    if (entry == NULL || entry->fragmentCount != 0 || entry->width == 0 || entry->height == 0) return -1;
+    return (int32_t) entry->atlasId;
+}
+
 static RendererVtable N3DSRenderer_vtable = {
     .getVisibleRoomRect = N3DSRenderer_visibleRoomRect,
+    .tileBatchKey = N3DSRenderer_tileBatchKey,
     .init = N3DSRenderer_init,
     .destroy = N3DSRenderer_destroy,
     .beginFrame = N3DSRenderer_beginFrame,
@@ -6437,28 +7326,149 @@ static RendererVtable N3DSRenderer_vtable = {
 };
 
 // ===[ Frame gate ]===
+#include "n3ds_stereo.inc"
+
 // The main loop runs the game step while the GPU still draws the previous frame. Until C3D_FrameBegin has waited for
 // that frame, citro3d's command buffer and citro2d's vertex buffer are the GPU's, so nothing may draw, change a target or
 // upload: the renderer's vtable is wrapped (n3ds_gate_vtable.inc) so that the first such call opens the frame, wherever
 // it comes from (Samus is drawn to a surface in End Step, for one). The main loop opens it before drawing if no step
 // code did.
-static bool gFrameOpen;
 static double gFrameWaitMs, gFrameGpuMs;
 // Pacing: one frame per tick of C3D_FrameRate, but a frame that is already late starts at once. (C3D_FRAME_SYNCDRAW
 // waits for the next tick after the call; the gate is reached after the step or inside it, so a frame that passed its
 // tick lost most of another one, and frameskip missed 30 fps with a quarter of its time to spare.)
 static u32 gPacedTick[2];
+static u32 gTickDelta;
+static u64 gGateDoneTick;
 static bool gPaceLate = true;
+
+// When the frames really reach the screen. The queue's finish callback notes when the GPU finished the frame (its last
+// finish is the one that swaps the buffers; the screen shows the swap at the next refresh). The gate's wakes at a
+// refresh give anchors to count refreshes from.
+static void (*gOrigQueueCallback)(gxCmdQueue_s*);
+static volatile u64 gQueueFinishTick;
+static u64 gAnchorTick[2];
+static u32 gAnchorCounter[2];
+static bool gShownHaveAnchor, gShownHavePrev;
+static double gPeriod = (double) SYSCLOCK_ARM11 / 59.8261; // ticks per counter step, calibrated from the anchors
+static u64 gCalTick;
+static u32 gCalCounter;
+static bool gCalibrated;
+static u32 gSinceAnchor;
+static double gLastSpanMs; // the previous frame: from its gate to the GPU finishing it
+// How much earlier than the refresh a frame is started while 3D is on, at most (ms): the 3D frame's drawing, the right eye
+// and the transfer of both eyes, ends too close to the refresh that shows it, and a frame that ends just after it is
+// shown a refresh late (one frame twice, the next one skipped).
+#define N3DS_START_LEAD_MS 2.0
+#define N3DS_START_LEAD_REANCHOR 64u
+static u32 gShownPrev;
+static struct {
+    uint32_t interval[4]; // refreshes between two shown frames: 0, 1, 2, 3+
+    uint32_t margin[4];   // time from the GPU finishing to the refresh that shows it: under 0.5 ms, 0.5-1, 1-2, over 2
+} gShown[2]; // 0: per room, 1: periodic (every few seconds)
+
+static void N3DSRenderer_queueFinished(gxCmdQueue_s* queue) {
+    gQueueFinishTick = svcGetSystemTick();
+    if (gOrigQueueCallback != NULL) gOrigQueueCallback(queue);
+}
+
+static void N3DSRenderer_installShownHook(void) {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    gOrigQueueCallback = __C3D_Context.callback;
+    __C3D_Context.callback = N3DSRenderer_queueFinished;
+}
+
+// The previous frame's finish, called when the next frame has opened (its GPU work is done by then).
+static void N3DSRenderer_noteShown(void) {
+    if (!gShownHaveAnchor) return;
+    u64 finish = gQueueFinishTick;
+    int use = finish >= gAnchorTick[1] ? 1 : 0;
+    if (finish < gAnchorTick[use]) return;
+    const double period = gPeriod;
+    if (finish > gGateDoneTick) gLastSpanMs = (double) (finish - gGateDoneTick) * 1000.0 / (double) SYSCLOCK_ARM11;
+    u64 since = finish - gAnchorTick[use];
+    u32 refreshes = (u32) ((double) since / period) + 1u;
+    u32 shown = gAnchorCounter[use] + refreshes;
+    double marginMs = ((double) refreshes * period - (double) since) * 1000.0 / (double) SYSCLOCK_ARM11;
+    for (int k = 0; k < 2; k++) gShown[k].margin[marginMs < 0.5 ? 0 : marginMs < 1.0 ? 1 : marginMs < 2.0 ? 2 : 3]++;
+    if (gShownHavePrev) {
+        u32 d = shown - gShownPrev;
+        if (d > 1000u) d = 0;
+        for (int k = 0; k < 2; k++) gShown[k].interval[d > 3u ? 3 : d]++;
+    }
+    gShownPrev = shown;
+    gShownHavePrev = true;
+}
+
+void N3DSRenderer_takeShown(int which, uint32_t interval[4], uint32_t margin[4]) {
+    memcpy(interval, gShown[which].interval, sizeof(gShown[which].interval));
+    memcpy(margin, gShown[which].margin, sizeof(gShown[which].margin));
+    memset(&gShown[which], 0, sizeof(gShown[which]));
+}
+
+static bool N3DSStereo_lastFrameShown(void);
 
 static void N3DSRenderer_paceFrame(void) {
     u32 now[2] = { C3D_FrameCounter(0), C3D_FrameCounter(1) };
+    // 3D: start the frame a little before the refresh (see N3DS_START_LEAD_MS), by the refresh times counted from the
+    // last real wake. The frames in between are woken by the refresh itself, to renew that anchor.
+    double lead = N3DSStereo_lastFrameShown() ? gLastSpanMs - 6.0 : 0.0;
+    if (lead > N3DS_START_LEAD_MS) lead = N3DS_START_LEAD_MS;
+    u32 target = gPacedTick[0] + 1u;
+    if (lead > 0.5 && gShownHaveAnchor && gCalibrated && gSinceAnchor < N3DS_START_LEAD_REANCHOR && now[0] == gPacedTick[0]) {
+        u64 refresh = gAnchorTick[1] + (u64) ((double) (u32) (target - gAnchorCounter[1]) * gPeriod);
+        u64 go = refresh - (u64) (lead * (double) SYSCLOCK_ARM11 / 1000.0);
+        u64 at = svcGetSystemTick();
+        if (go > at && go - at < (u64) (SYSCLOCK_ARM11 / 50)) {
+            svcSleepThread((s64) ((double) (go - at) * 1000000000.0 / (double) SYSCLOCK_ARM11));
+            gSinceAnchor++;
+            gTickDelta = 1;
+            gPacedTick[0] = target;
+            gPacedTick[1] = C3D_FrameCounter(1);
+            return;
+        }
+    }
+    bool waited = false;
     while (now[0] == gPacedTick[0] || now[1] == gPacedTick[1]) {
         gspWaitForAnyEvent();
         now[0] = C3D_FrameCounter(0);
         now[1] = C3D_FrameCounter(1);
+        waited = true;
     }
+    if (waited) {
+        gAnchorTick[0] = gAnchorTick[1];
+        gAnchorCounter[0] = gAnchorCounter[1];
+        gAnchorTick[1] = svcGetSystemTick();
+        gAnchorCounter[1] = now[0];
+        if (!gShownHaveAnchor) {
+            gAnchorTick[0] = gAnchorTick[1];
+            gAnchorCounter[0] = gAnchorCounter[1];
+            gCalTick = gAnchorTick[1];
+            gCalCounter = now[0];
+        } else if (now[0] - gCalCounter >= 30u && now[0] - gCalCounter < 100000u) {
+            gPeriod = (double) (gAnchorTick[1] - gCalTick) / (double) (now[0] - gCalCounter);
+            gCalTick = gAnchorTick[1];
+            gCalCounter = now[0];
+            gCalibrated = true;
+        }
+        gShownHaveAnchor = true;
+        gSinceAnchor = 0;
+    }
+    gTickDelta = now[0] - gPacedTick[0];
     gPacedTick[0] = now[0];
     gPacedTick[1] = now[1];
+}
+
+// How the frame sits against the screen's refresh (for the log): the ticks since the previous frame was let in (1 = every
+// refresh got a new frame), and the time from being let in to the end of the frame's drawing.
+double N3DSRenderer_frameSpanMs(void) {
+    return (double) (svcGetSystemTick() - gGateDoneTick) * 1000.0 / (double) SYSCLOCK_ARM11;
+}
+
+uint32_t N3DSRenderer_tickDelta(void) {
+    return gTickDelta;
 }
 
 void N3DSRenderer_setPaceLate(bool on) {
@@ -6477,14 +7487,46 @@ void N3DSRenderer_frameGate(void) {
     } else {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     }
-    gFrameWaitMs = (double) (svcGetSystemTick() - start) * 1000.0 / (double) SYSCLOCK_ARM11;
+    N3DSRenderer_installShownHook();
+    N3DSRenderer_noteShown();
+    gGateDoneTick = svcGetSystemTick();
+    gFrameWaitMs = (double) (gGateDoneTick - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();
     gFrameOpen = true;
+    gEarlyDraws = 0;
+    gEarlyNextAt = N3DS_EARLY_FIRST_DRAWS;
+    gEarlySplits = 0;
+    N3DSStereo_frameOpened();
     N3DSGate_runDeferred();
+}
+
+void N3DSRenderer_submitEarly(void) {
+    if (!gFrameOpen) return;
+    N3DS_ZONE(N3DS_ZONE_SUBMIT);
+    C2D_Flush();
+    GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    // (Once running, the queue takes up what is added to it by itself.)
+    if (!gEarlyStarted) gxCmdQueueRun(&__C3D_Context);
+    gEarlyStarted = true;
+}
+
+void N3DSRenderer_beforeGxCommand(void) {
+    if (gEarlyStarted) N3DSRenderer_submitEarly();
 }
 
 void N3DSRenderer_frameEnd(void) {
     N3DSRenderer_frameGate();
+    N3DSHook_drawPendingClear();
+    if (gEarlyStarted) {
+        C2D_Flush();
+        {
+            N3DS_ZONE(N3DS_ZONE_GPU_TAIL);
+            gxCmdQueueWait(&__C3D_Context, -1);
+        }
+        gxCmdQueueStop(&__C3D_Context);
+        gEarlyStarted = false;
+    }
     C3D_FrameEnd(0);
     gFrameOpen = false;
 }
@@ -6505,10 +7547,16 @@ double N3DSRenderer_frameGpuMs(void) {
 #include "n3ds_gate_vtable.inc"
 
 static RendererVtable N3DSRenderer_gateVtable;
+static RendererVtable N3DSRenderer_stereoVtable;
 
 Renderer* N3DSRenderer_create(void) {
     N3DSRenderer* renderer = safeCalloc(1, sizeof(N3DSRenderer));
-    N3DSGate_install(&N3DSRenderer_gateVtable, &N3DSRenderer_vtable);
+    // The gate opens the frame, then the stereo recorder notes the call, then the renderer draws.
+    N3DSStereo_install(&N3DSRenderer_stereoVtable, &N3DSRenderer_vtable);
+    N3DSGate_install(&N3DSRenderer_gateVtable, &N3DSRenderer_stereoVtable);
+    gStereo.renderer = renderer;
+    renderer->base.viewDrawBegin = N3DSStereo_beginView;
+    renderer->base.viewDrawEnd = N3DSStereo_endView;
     renderer->base.vtable = &N3DSRenderer_gateVtable;
     renderer->base.drawColor = 0xFFFFFF;
     renderer->base.drawAlpha = 1.0f;

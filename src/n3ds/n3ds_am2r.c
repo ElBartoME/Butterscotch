@@ -41,7 +41,7 @@ enum { CHEATS_PAGE_TELEPORT = CHEAT_COUNT, CHEATS_PAGE_ROWS };
 enum { TELE_AREA, TELE_ROOM, TELE_GO, TELE_PAGE_ROWS };
 #define N3DS_AM2R_AREAS 10
 #define N3DS_AM2R_MAX_AREA_ROOMS 64
-enum { DISPLAY_ROW_FRAMESKIP, DISPLAY_ROW_NATIVE, DISPLAY_ROW_FPS, DISPLAY_ROW_LIGHTING, DISPLAY_ROW_EXIT, DISPLAY_ROW_COUNT };
+enum { DISPLAY_ROW_FRAMESKIP, DISPLAY_ROW_FPS, DISPLAY_ROW_LIGHTING, DISPLAY_ROW_EXIT, DISPLAY_ROW_COUNT };
 // The Extras page wraps the game's own Extras page (EXTRAS_ROW_GAME) and holds Cheats.
 enum { EXTRAS_ROW_GAME, EXTRAS_ROW_CHEATS, EXTRAS_PAGE_ROWS };
 // Rows a page shows at once (the tip bar covers the rest of the screen); longer pages scroll.
@@ -73,7 +73,7 @@ typedef struct {
     Runner* runner;
     bool active;
     int32_t objOptionsMain, objOptionsDisplay, objOptionsExtras, objOptionsControl, objControl;
-    int32_t objMenuLabel, objOptionLR, objPauseOption, objWaterFX;
+    int32_t objMenuLabel, objOptionLR, objPauseOption, objWaterFX, objBackground, bgScreenGuide;
     int32_t objBeam, objMissile, objMissileExpl, objBombExpl, objPBombExpl;
     int32_t objMetroids[4];
     int32_t objCharacter;
@@ -276,7 +276,23 @@ static RValue hookDamagePlayerPush(MAYBE_UNUSED VMContext* ctx, RValue* args, in
 
 // ===[ Cheats file ]===
 
+// Stereoscopic 3D settings: the Display page's 3D row, and in cheats.ini only, how far the layers go: drawables at
+// stereo_far depth or more sit furthest back, those at stereo_mid or more half as far, and stereo_shift is the furthest
+// layer's offset for each eye in the game's pixels at the slider's top.
+static int gStereoFar = 1000, gStereoMid = 50, gStereoShift = 5, gStereoSplit = 1, gSkipHiddenView = 1;
+static bool gStereoOn = true;
+static const bool gWidth400 = true; // the screen is always 400 wide: the top screen's own width, drawn 1:1
+static double gFullSpace = 106.0;
+static void N3DSAm2r_applyWidth(void);
+
+static void N3DSAm2r_applyStereo(void) {
+    N3DSRenderer_stereoConfigure(gStereoOn, gStereoFar, gStereoMid, (float) gStereoShift);
+    N3DSRenderer_stereoSetSplit(gStereoSplit != 0);
+    N3DSRenderer_setSkipHiddenViews(gSkipHiddenView != 0);
+}
+
 static void N3DSAm2r_loadCheats(void) {
+    N3DSAm2r_applyStereo();
     FILE* f = fopen(N3DS_AM2R_CHEATS_FILE, "r");
     if (f == NULL) return;
     char line[64];
@@ -285,14 +301,20 @@ static void N3DSAm2r_loadCheats(void) {
         int value = 0;
         if (sscanf(line, "%31[^=]=%d", name, &value) != 2) continue;
         if (strcmp(name, "frameskip") == 0) N3DS_setFrameskip(value != 0);
-        if (strcmp(name, "native") == 0) N3DSAm2rNative_setEnabled(value != 0);
         if (strcmp(name, "fps") == 0) N3DS_setFpsCounter(value != 0);
         if (strcmp(name, "lighting") == 0) N3DSAm2rNative_setLighting(value != 0);
+        if (strcmp(name, "stereo") == 0) gStereoOn = value != 0;
+        if (strcmp(name, "stereo_far") == 0) gStereoFar = value;
+        if (strcmp(name, "stereo_mid") == 0) gStereoMid = value;
+        if (strcmp(name, "stereo_shift") == 0) gStereoShift = value;
+        if (strcmp(name, "stereo_split") == 0) gStereoSplit = value;
+        if (strcmp(name, "skip_hidden_view") == 0) gSkipHiddenView = value;
         for (int i = 0; i < CHEAT_COUNT; i++) {
             if (strcmp(name, kCheatNames[i]) == 0) gAm2r.cheats[i] = value != 0;
         }
     }
     fclose(f);
+    N3DSAm2r_applyStereo();
 }
 
 static void N3DSAm2r_saveCheats(void) {
@@ -300,9 +322,14 @@ static void N3DSAm2r_saveCheats(void) {
     if (f == NULL) return;
     for (int i = 0; i < CHEAT_COUNT; i++) fprintf(f, "%s=%d\n", kCheatNames[i], gAm2r.cheats[i] ? 1 : 0);
     fprintf(f, "frameskip=%d\n", N3DS_getFrameskip() ? 1 : 0);
-    fprintf(f, "native=%d\n", N3DSAm2rNative_enabled() ? 1 : 0);
     fprintf(f, "fps=%d\n", N3DS_getFpsCounter() ? 1 : 0);
     fprintf(f, "lighting=%d\n", N3DSAm2rNative_lighting() ? 1 : 0);
+    fprintf(f, "stereo=%d\n", N3DSRenderer_stereoEnabled() ? 1 : 0);
+    fprintf(f, "stereo_far=%d\n", gStereoFar);
+    fprintf(f, "stereo_mid=%d\n", gStereoMid);
+    fprintf(f, "stereo_shift=%d\n", gStereoShift);
+    fprintf(f, "stereo_split=%d\n", gStereoSplit);
+    fprintf(f, "skip_hidden_view=%d\n", gSkipHiddenView);
     fclose(f);
 }
 
@@ -368,6 +395,8 @@ void N3DSAm2r_init(Runner* runner) {
     gAm2r.objOptionLR = N3DSGml_objectIndex("oOptionLR");
     gAm2r.objPauseOption = N3DSGml_objectIndex("oPauseOption");
     gAm2r.objWaterFX = N3DSGml_objectIndex("oWaterFXV2");
+    gAm2r.objBackground = N3DSGml_objectIndex("oBackground");
+    gAm2r.bgScreenGuide = N3DSGml_backgroundIndex("bgScreenGuide");
     gAm2r.objBeam = N3DSGml_objectIndex("oBeam");
     gAm2r.objMissile = N3DSGml_objectIndex("oMissile");
     gAm2r.objMissileExpl = N3DSGml_objectIndex("oMissileExpl");
@@ -411,7 +440,7 @@ void N3DSAm2r_init(Runner* runner) {
             logInfo("AM2R: %s goes through the 3DS front end\n", name);
         }
     }
-    // Fast scripts default to on; cheats.ini can turn them off.
+    // The fast scripts (busy game scripts run as built-in code) are always on.
     N3DSAm2rNative_setEnabled(true);
     N3DSAm2r_loadCheats();
     N3DS_setScreenMode(N3DS_SCREEN_STRETCH); // the only screen mode: the others made no sense for this game
@@ -494,17 +523,11 @@ static void N3DSAm2r_refreshPage(void) {
     if (gAm2r.page == PAGE_DISPLAY) {
         Instance* frameskip = N3DSAm2r_pageRow(DISPLAY_ROW_FRAMESKIP);
         if (frameskip != NULL) N3DSGml_setVarString(frameskip, "optext", N3DS_getFrameskip() ? "ON" : "OFF");
-        Instance* native = N3DSAm2r_pageRow(DISPLAY_ROW_NATIVE);
-        if (native != NULL) {
-            N3DSGml_setVarString(native, "optext", N3DSAm2rNative_available() == 0 ? "N/A" : N3DSAm2rNative_enabled() ? "ON" : "OFF");
-        }
         Instance* fps = N3DSAm2r_pageRow(DISPLAY_ROW_FPS);
         if (fps != NULL) N3DSGml_setVarString(fps, "optext", N3DS_getFpsCounter() ? "ON" : "OFF");
         Instance* lighting = N3DSAm2r_pageRow(DISPLAY_ROW_LIGHTING);
         if (lighting != NULL) N3DSGml_setVarString(lighting, "optext", N3DSAm2rNative_lighting() ? "ON" : "OFF");
         const char* tip = selected == DISPLAY_ROW_FRAMESKIP ? "A steady 30 fps at full game speed (draws every other frame)"
-            : selected == DISPLAY_ROW_NATIVE ? (N3DSAm2rNative_available() == 0 ? "Not available for this version of the game"
-                : "Busy game scripts run as built-in code: faster, same behaviour")
             : selected == DISPLAY_ROW_FPS ? "A small frame rate counter in the bottom-left corner"
             : selected == DISPLAY_ROW_LIGHTING ? "The dark rooms' light effect. OFF draws them fully lit, which is also faster"
             : "Back to the options";
@@ -542,11 +565,11 @@ static void N3DSAm2r_openPage(N3DSAm2rPage page, int32_t selected) {
     gAm2r.pageTitle = title != NULL ? (int32_t) title->instanceId : -1;
     int count = N3DSAm2r_pageRowCount(page);
     for (int i = 0; i < count; i++) {
-        bool lrRow = page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP || i == DISPLAY_ROW_NATIVE ||
+        bool lrRow = page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP ||
             i == DISPLAY_ROW_FPS || i == DISPLAY_ROW_LIGHTING) : page == PAGE_EXTRAS ? false : page == PAGE_TELEPORT ? i <= TELE_ROOM : i < CHEAT_COUNT;
         const char* label = i == count - 1 ? "Exit"
             : page == PAGE_DISPLAY ? (i == DISPLAY_ROW_FRAMESKIP ? "Frameskip"
-                : i == DISPLAY_ROW_NATIVE ? "Fast scripts" : i == DISPLAY_ROW_FPS ? "FPS counter" : "Lighting")
+                : i == DISPLAY_ROW_FPS ? "FPS counter" : "Lighting")
             : page == PAGE_EXTRAS ? (i == EXTRAS_ROW_GAME ? "Game extras" : "Cheats")
             : page == PAGE_TELEPORT ? (i == TELE_AREA ? "Area" : i == TELE_ROOM ? "Room" : "Go")
             : i == CHEATS_PAGE_TELEPORT ? "Teleport" : kCheatLabels[i];
@@ -679,6 +702,25 @@ static void N3DSAm2r_placeSamus(void) {
     logInfo("AM2R: Samus placed at %.0f, %.0f in %s (%s)\n", x, y, gAm2r.runner->currentRoom->name, where);
 }
 
+// The water and lava ripple (oWaterFXV2) makes a 426 x 240 surface (mysurf) in its Create event and frees it in
+// its Destroy event, which GameMaker doesn't run when a room ends: every entry into a water or lava room left one
+// behind (256 to 512 KB of the 3DS's 6 MB of video memory), a dozen visits took the VRAM the right-eye copies of
+// the 3D mode need and starved the pause map. The surface of an effect that is gone is freed; the game makes its
+// own again when it needs it (its step checks surface_exists).
+static void N3DSAm2r_freeStaleWaterSurface(void) {
+    static int32_t lastSurface = -1;
+    if (gAm2r.objWaterFX < 0) return;
+    Instance* filter = N3DSGml_anyInstance(gAm2r.objWaterFX);
+    double surf = -1.0;
+    int32_t current = -1;
+    if (filter != NULL && N3DSGml_getVar(filter, "mysurf", &surf) && surf >= 0.0) current = (int32_t) surf;
+    if (lastSurface >= 0 && current != lastSurface) {
+        Renderer* renderer = gAm2r.runner->renderer;
+        if (renderer != NULL && renderer->vtable->surfaceExists(renderer, lastSurface)) renderer->vtable->surfaceFree(renderer, lastSurface);
+    }
+    lastSurface = current;
+}
+
 // Lighting off: the light engine isn't drawn (its map isn't built either, see the native); on again: it is.
 // A room's light map is a surface its oLightEngine makes on entering the room and frees in its Destroy event, which
 // GameMaker doesn't run when a room ends: every room entry left one 512 x 256 surface behind, and a few visits ate
@@ -698,6 +740,64 @@ static void N3DSAm2r_freeStaleLightMap(void) {
         if (renderer != NULL && renderer->vtable->surfaceExists(renderer, lastSurface)) renderer->vtable->surfaceFree(renderer, lastSurface);
     }
     if (current >= 0) lastSurface = current;
+}
+
+// Omega and Zeta Metroids and the Queen's head draw themselves through a surface they free and make again every frame
+// and have no Destroy event: every time such a room was left one surface stayed behind (128 to 256 KB of video
+// memory), until the right-eye copies of the 3D mode no longer fitted. The surface of one that is gone is freed.
+static void N3DSAm2r_freeStaleMonsterSurfaces(void) {
+    static const char* const names[] = { "oMOmega", "oMZeta", "oQueenHead" };
+    static int32_t objects[3] = { -2, -2, -2 };
+    static int32_t last[12];
+    static int lastCount = 0;
+    int32_t current[12];
+    int count = 0;
+    for (int k = 0; k < 3; k++) {
+        if (objects[k] == -2) objects[k] = N3DSGml_objectIndex(names[k]);
+    }
+    // Deactivated instances too: they keep their surface and free that id again when they are drawn.
+    for (ptrdiff_t i = 0; i < arrlen(gAm2r.runner->instances) && count < 12; i++) {
+        Instance* inst = gAm2r.runner->instances[i];
+        if (inst == NULL || inst->destroyed) continue;
+        if (inst->objectIndex != objects[0] && inst->objectIndex != objects[1] && inst->objectIndex != objects[2]) continue;
+        double surf = -1.0;
+        if (N3DSGml_getVar(inst, "surf", &surf) && surf >= 0.0) current[count++] = (int32_t) surf;
+    }
+    Renderer* renderer = gAm2r.runner->renderer;
+    for (int i = 0; i < lastCount && renderer != NULL; i++) {
+        bool held = false;
+        for (int j = 0; j < count; j++) held = held || current[j] == last[i];
+        if (!held && renderer->vtable->surfaceExists(renderer, last[i])) renderer->vtable->surfaceFree(renderer, last[i]);
+    }
+    memcpy(last, current, sizeof(current[0]) * (size_t) count);
+    lastCount = count;
+}
+
+// oControl.screen_surface (592 x 256, 512 KB of video memory) holds the frozen picture behind the pause screen, a
+// transition or the death sequence, and stayed after them for the rest of the session: the right-eye copies of the 3D
+// mode then did not fit, or only in 16 bit. It is freed once nothing has drawn from it for two seconds; the game
+// checks surface_exists and makes it again.
+static void N3DSAm2r_freeIdleScreenSurface(void) {
+    static const char* const names[] = { "oSS_Bg", "oTransition", "oDeathSequence", "oItemCutscene", "oMapScrBG3" };
+    static int32_t objects[5] = { -2, -2, -2, -2, -2 };
+    static int32_t subscreen = -2, transition = -2;
+    static int quiet = 0;
+    if (subscreen == -2) subscreen = N3DSGml_roomIndex("rm_subscreen");
+    if (transition == -2) transition = N3DSGml_roomIndex("rm_transition");
+    Runner* runner = gAm2r.runner;
+    bool busy = N3DSPause_isPaused() || runner->pendingRoom >= 0 || runner->currentRoomIndex == subscreen ||
+        runner->currentRoomIndex == transition;
+    for (int k = 0; k < 5 && !busy; k++) {
+        if (objects[k] == -2) objects[k] = N3DSGml_objectIndex(names[k]);
+        busy = objects[k] >= 0 && N3DSGml_anyInstance(objects[k]) != NULL;
+    }
+    quiet = busy ? 0 : quiet + 1;
+    if (quiet < 120) return;
+    Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
+    double surface = -1.0;
+    Renderer* renderer = runner->renderer;
+    if (control == NULL || renderer == NULL || !N3DSGml_getVar(control, "screen_surface", &surface) || surface < 0.0) return;
+    if (renderer->vtable->surfaceExists(renderer, (int32_t) surface)) renderer->vtable->surfaceFree(renderer, (int32_t) surface);
 }
 
 // The pause screens (items, log) are laid out for the game's 426-wide picture, and the bottom screen is 320 wide: they
@@ -722,9 +822,37 @@ static void N3DSAm2r_pauseLayout(void) {
     }
 }
 
+// Leaving the pause screen: the room the game goes back to (or the transition into it) starts at the end of this
+// frame, and its Room Start events set things up from the widescreen width (the camera's limit, which kept the
+// 426-wide view 53 pixels inside the room's edges, the backgrounds, the light map's size). They ran with the width
+// zeroed for the pause screen: after unpausing, the camera showed past the room's edges. The width is back before
+// the room change now. Returns true when it did (the caller gives the game its widescreen window for the next step).
+bool N3DSAm2r_beforeRoomChange(void) {
+    if (!gAm2r.active || !gAm2r.pauseWidescreenSaved || gAm2r.runner == NULL) return false;
+    int32_t target = gAm2r.runner->pendingRoom;
+    if (target < 0) return false;
+    static int32_t subscreen = -2, transition = -2;
+    if (subscreen == -2) subscreen = N3DSGml_roomIndex("rm_subscreen");
+    if (transition == -2) transition = N3DSGml_roomIndex("rm_transition");
+    if (target == subscreen) return false; // going into the pause screen
+    if (target == transition) {
+        double next = -1.0;
+        if (N3DSGml_getGlobal("targetroom", -1, &next) && (int32_t) next == subscreen) return false;
+    }
+    Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
+    if (control == NULL) return false;
+    gAm2r.pauseWidescreenSaved = false;
+    N3DSGml_setVar(control, "widescreen", gAm2r.pauseWidescreen);
+    N3DSGml_setVar(control, "widescreen_space", gAm2r.pauseWidescreenSpace);
+    return true;
+}
+
 static void N3DSAm2r_applyLighting(void) {
     N3DSAm2r_pauseLayout();
     N3DSAm2r_freeStaleLightMap();
+    N3DSAm2r_freeStaleWaterSurface();
+    N3DSAm2r_freeStaleMonsterSurfaces();
+    N3DSAm2r_freeIdleScreenSurface();
     static int32_t engine = -2;
     static int lastApplied = -1;
     if (engine == -2) engine = N3DSGml_objectIndex("oLightEngine");
@@ -785,10 +913,6 @@ static void N3DSAm2r_updatePage(void) {
         return;
     } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_FRAMESKIP && (menu1 || left || right)) {
         N3DS_setFrameskip(!N3DS_getFrameskip());
-        N3DSAm2r_sfx(gAm2r.sndMenuSel);
-    } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_NATIVE && (menu1 || left || right) &&
-               N3DSAm2rNative_available() > 0) {
-        N3DSAm2rNative_setEnabled(!N3DSAm2rNative_enabled());
         N3DSAm2r_sfx(gAm2r.sndMenuSel);
     } else if (gAm2r.page == PAGE_DISPLAY && selected == DISPLAY_ROW_LIGHTING && (menu1 || left || right)) {
         N3DSAm2rNative_setLighting(!N3DSAm2rNative_lighting());
@@ -918,6 +1042,54 @@ static void N3DSAm2r_applyCheats(void) {
     }
 }
 
+// ===[ Covered room backgrounds ]===
+// Most rooms show bgScreenGuide (an opaque 320x240 layout guide) as their room background, and oBackground (depth
+// 1000, the first thing drawn) then tiles an opaque backdrop over the whole view: the guide and the view's clear are
+// a screen of GPU work each (two in 3D) that is never seen. When oBackground's first layer is tiled, untransparent and
+// opaque, the runner leaves them out.
+static void N3DSAm2r_checkCoveredBackgrounds(void) {
+    Runner* runner = gAm2r.runner;
+    bool covered = false;
+    Instance* bg = gAm2r.objBackground >= 0 ? N3DSGml_firstInstance(gAm2r.objBackground) : NULL;
+    double bgno = 0.0, bgid = -1.0, tile = 0.0, alpha = -1.0, xscale = 0.0, yscale = 0.0;
+    int32_t tpag = -1;
+    const char* why = "no oBackground";
+    if (bg == NULL) {
+    } else if (!bg->active || !bg->visible) {
+        why = "oBackground hidden";
+    } else if (!N3DSGml_getVar(bg, "bgno", &bgno) || bgno < 1.0) {
+        why = "no layers";
+    } else if (!N3DSGml_getVarElement(bg, "bgid", 0, &bgid) || bgid < 0.0 || (int32_t) bgid == gAm2r.bgScreenGuide) {
+        why = "first layer not drawn";
+    } else if (!N3DSGml_getVarElement(bg, "tile", 0, &tile) || tile != 1.0) {
+        why = "first layer not tiled";
+    } else if (N3DSGml_getVarElement(bg, "alpha", 0, &alpha) && alpha < 0.999) {
+        // (AM2R only ever sets alpha[] to 1, in init_bg; unreadable counts as 1.)
+        why = "first layer see-through";
+    } else if ((N3DSGml_getVarElement(bg, "xscale", 0, &xscale) && xscale == 0.0) ||
+               (N3DSGml_getVarElement(bg, "yscale", 0, &yscale) && yscale == 0.0)) {
+        // (Tiled, a flipped layer covers the view too. xscale[] / yscale[] aren't readable from here either.)
+        why = "first layer scaled to nothing";
+    } else if (runner->renderer == NULL || (tpag = Renderer_resolveBackgroundTPAGIndex(runner->dataWin, (int32_t) bgid)) < 0) {
+        why = "no image";
+    } else if (!N3DSRenderer_isTPAGOpaque(runner->renderer, tpag)) {
+        why = "image not (known to be) opaque";
+    } else {
+        why = "first layer covers the view";
+        covered = true;
+    }
+    // Once per room (and when it changes), for the log.
+    static int32_t loggedRoom = -1;
+    static const char* loggedWhy = NULL;
+    if (runner->currentRoomIndex != loggedRoom || why != loggedWhy) {
+        loggedRoom = runner->currentRoomIndex;
+        loggedWhy = why;
+        logInfo("Backgrounds: room backgrounds %s: %s (bg %.0f, tpag %ld, alpha %.2f, scale %.2f %.2f)\n",
+            covered ? "left out" : "drawn", why, bgid, (long) tpag, alpha, xscale, yscale);
+    }
+    runner->backBackgroundsCovered = covered;
+}
+
 // ===[ Water / lava ripple filter ]===
 
 static void N3DSAm2r_dropWaterFilter(void) {
@@ -932,8 +1104,46 @@ static void N3DSAm2r_dropWaterFilter(void) {
     N3DSGml_destroy(filter);
 }
 
+// Screen width 400: the game's widescreen picture is 320 + widescreen_space wide (426 with the 106 it sets itself); with
+// 80 it is the top screen's own 400, drawn 1:1 instead of squeezed, at the cost of 13 pixels of view on each side.
+static void N3DSAm2r_applyWidth(void) {
+    if (!gAm2r.active) return;
+    Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
+    double space = 0.0;
+    if (control == NULL || !N3DSGml_getVar(control, "widescreen_space", &space) || space <= 0.0) return;
+    // From here on the game itself cannot set a wider widescreen_space or a displayx other than 0: it sets them again
+    // in the middle of a frame (the map and other HUD parts are placed from them), not only between frames.
+    gN3dsLimitSpaceVarId = gWidth400 ? N3DSGml_varId("widescreen_space") : -1;
+    gN3dsZeroDisplayXVarId = gWidth400 ? N3DSGml_varId("displayx") : -1;
+    gN3dsLimitSpace = 80.0;
+    if (gWidth400) {
+        if (space > 80.5) {
+            N3DSGml_setVar(control, "widescreen_space", 80.0);
+            logInfo("AM2R: screen width 400: widescreen_space %.0f -> 80\n", space);
+        }
+        // The game centres its picture in the window with oControl.displayx = (window - picture) / 2, worked out
+        // from the width it had when it was made (426): a picture 400 wide in a 400 window sits at 0.
+        double dx = 0.0;
+        if (N3DSGml_getVar(control, "displayx", &dx) && dx != 0.0) {
+            static int logged = 0;
+            if (logged++ < 6) logInfo("AM2R: screen width 400: displayx %.1f -> 0\n", dx);
+            N3DSGml_setVar(control, "displayx", 0.0);
+        }
+        Runner* runner = gAm2r.runner;
+        if (runner != NULL && runner->usingAppSurface && runner->applicationWidth > 400 && runner->applicationWidth == 320 + (int32_t) gFullSpace &&
+            runner->renderer != NULL) {
+            runner->applicationWidth = 400;
+            runner->renderer->vtable->surfaceResize(runner->renderer, runner->applicationSurfaceId, 400, runner->applicationHeight);
+            logInfo("AM2R: screen width 400: application surface made 400 wide\n");
+        }
+    } else if (gFullSpace > 0.0 && space < gFullSpace - 0.5) {
+        N3DSGml_setVar(control, "widescreen_space", gFullSpace);
+    }
+}
+
 int32_t N3DSAm2r_gameWidth(void) {
     if (!gAm2r.active) return 0;
+    N3DSAm2r_applyWidth();
     Instance* control = N3DSGml_firstInstance(gAm2r.objControl);
     double widescreen = 0.0, space = 0.0;
     if (control == NULL || !N3DSGml_getVar(control, "widescreen", &widescreen) || widescreen < 0.5) return 0;
@@ -1046,7 +1256,9 @@ void N3DSAm2r_update(void) {
     if (!gAm2r.active) return;
     N3DSAm2r_stopStraySpinLoops();
     N3DSAm2r_skipPauseFades();
+    N3DSAm2r_applyWidth();
     N3DSAm2r_checkWidescreenSurface();
+    N3DSAm2r_checkCoveredBackgrounds();
     if (!N3DSAm2rNative_rippleReady()) N3DSAm2r_dropWaterFilter();
     N3DSAm2r_hideKeyboardRow();
     double inGame = 0.0;

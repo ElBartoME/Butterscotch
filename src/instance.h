@@ -106,8 +106,19 @@ static inline RValue Instance_getSelfVar(Instance* inst, int32_t varID) {
 // Set a self variable by varID. Frees the old value if present (decRefs owned arrays).
 // Always takes an independent reference with RValue_makeIndependent.
 // The caller retains ownership of their original `val` and remains responsible for freeing it (via RValue_free) when done.
+// 3DS port: the game's widescreen_space (largest allowed) and displayx (forced to 0) while the 400-wide screen is on; -1 = off.
+extern int32_t gN3dsLimitSpaceVarId;
+extern int32_t gN3dsZeroDisplayXVarId;
+extern double gN3dsLimitSpace;
+
 static inline void Instance_setSelfVar(Instance* inst, int32_t varID, RValue val) {
     requireNotNull(inst);
+    if (varID == gN3dsLimitSpaceVarId) {
+        if (val.type == RVALUE_REAL && val.real > gN3dsLimitSpace) val = RValue_makeReal(gN3dsLimitSpace);
+        else if (val.type == RVALUE_INT32 && (double) val.int32 > gN3dsLimitSpace) val = RValue_makeReal(gN3dsLimitSpace);
+    } else if (varID == gN3dsZeroDisplayXVarId) {
+        val = RValue_makeReal(0.0);
+    }
     // One lookup: returns the existing slot, or inserts UNDEFINED and returns the new slot.
     RValue* pointerToSlot = IntRValueHashMap_getOrInsertUndefined(&inst->selfVars, varID);
     RValue independentVal = RValue_makeIndependent(val);
