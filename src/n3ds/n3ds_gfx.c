@@ -78,6 +78,7 @@ static struct {
     u32 commandCount;
     u32 batches, dropped;
     GfxState state; // what the next draw gets
+    bool changed;   // since the last command: blend, scissor, scene size or target (not the texture or the shift)
     // What the GPU has been told, while pipelineBound.
     bool pipelineBound;
     bool stateEmitted;
@@ -151,18 +152,22 @@ static GfxVertex* gfxQuad(const C3D_Tex* tex) {
         g.dropped++;
         return NULL;
     }
-    g.state.shift = (s8) (g.mirror ? N3DSEye_shift() : 0);
-    g.state.textured = tex != NULL;
-    if (tex != NULL) g.state.tex = *tex;
-    else memset(&g.state.tex, 0, sizeof(g.state.tex));
-
+    s8 shift = (s8) (g.mirror ? N3DSEye_shift() : 0);
+    // Most quads go on with the batch before them: only what differs from quad to quad is compared.
     GfxCommand* last = g.commandCount > 0 ? &g.commands[g.commandCount - 1u] : NULL;
-    if (last == NULL || last->type != GFX_CMD_DRAW || last->firstQuad + last->quadCount != g.quads ||
-        memcmp(&last->state, &g.state, sizeof(g.state)) != 0) {
+    bool same = !g.changed && last != NULL && last->type == GFX_CMD_DRAW && last->firstQuad + last->quadCount == g.quads &&
+        shift == g.state.shift && (tex != NULL) == g.state.textured &&
+        (tex == NULL || memcmp(tex, &g.state.tex, sizeof(*tex)) == 0);
+    if (!same) {
+        g.state.shift = shift;
+        g.state.textured = tex != NULL;
+        if (tex != NULL) g.state.tex = *tex;
+        else memset(&g.state.tex, 0, sizeof(g.state.tex));
         last = gfxPush(GFX_CMD_DRAW);
         memcpy(&last->state, &g.state, sizeof(g.state));
         last->firstQuad = g.quads;
         last->quadCount = 0;
+        g.changed = false;
     }
     last->quadCount++;
     GfxVertex* v = &g.vertices[g.buffer][g.quads * 4u];
@@ -186,6 +191,7 @@ bool N3DSGfx_frameDrawOn(C3D_RenderTarget* target) {
     // As citro3d: a new target is drawn everywhere.
     g.state.scissorMode = GPU_SCISSOR_DISABLE;
     memset(g.state.scissor, 0, sizeof(g.state.scissor));
+    g.changed = true;
     return true;
 }
 
@@ -195,6 +201,7 @@ void N3DSGfx_sceneSize(uint32_t width, uint32_t height, bool tilt) {
     g.state.sceneW = (u16) (tilt ? height : width);
     g.state.sceneH = (u16) (tilt ? width : height);
     g.state.tilt = tilt;
+    g.changed = true;
 }
 
 void N3DSGfx_targetClear(C3D_RenderTarget* target, uint32_t color) {
@@ -219,6 +226,7 @@ void N3DSGfx_alphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GP
     g.state.blendDst = (u8) dstClr;
     g.state.blendSrcAlpha = (u8) srcAlpha;
     g.state.blendDstAlpha = (u8) dstAlpha;
+    g.changed = true;
 }
 
 void N3DSGfx_alphaTest(bool enable, GPU_TESTFUNC function, int ref) {
@@ -229,6 +237,7 @@ void N3DSGfx_alphaTest(bool enable, GPU_TESTFUNC function, int ref) {
     g.state.alphaTest = enable;
     g.state.alphaFunc = (u8) function;
     g.state.alphaRef = (u8) ref;
+    g.changed = true;
 }
 
 // White, with the tint's colour mixed in by its strength; the tint's alpha always counts (C2D_TintMult).
@@ -273,8 +282,13 @@ bool N3DSGfx_drawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_Im
     // A negative size flips the picture inside the same rectangle.
     int flip = (params->pos.w < 0.0f ? 1 : 0) | (params->pos.h < 0.0f ? 2 : 0);
 
+    bool flat = tint == NULL || (memcmp(&tint->corners[0], &tint->corners[1], sizeof(C2D_Tint)) == 0 &&
+        memcmp(&tint->corners[0], &tint->corners[2], sizeof(C2D_Tint)) == 0 &&
+        memcmp(&tint->corners[0], &tint->corners[3], sizeof(C2D_Tint)) == 0);
+    u32 color = gfxTint(tint, 0);
     for (int i = 0; i < 4; i++) {
-        gfxVertex(&v[i], px[i] + params->pos.x, py[i] + params->pos.y, tu[i ^ flip], tv[i ^ flip], gfxTint(tint, i));
+        gfxVertex(&v[i], px[i] + params->pos.x, py[i] + params->pos.y, tu[i ^ flip], tv[i ^ flip],
+            flat || i == 0 ? color : gfxTint(tint, i));
     }
     return true;
 }
@@ -584,6 +598,7 @@ void __wrap_C3D_SetScissor(GPU_SCISSORMODE mode, u32 left, u32 top, u32 right, u
     g.state.scissor[1] = top;
     g.state.scissor[2] = right;
     g.state.scissor[3] = bottom;
+    g.changed = true;
 }
 
 void __wrap_C3D_FrameSplit(u8 flags) {
