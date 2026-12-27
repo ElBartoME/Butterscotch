@@ -54,6 +54,7 @@ void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (compa
 void N3DSRenderer_setPipeline(bool on);
 bool N3DSRenderer_pipelined(void);
 void N3DSRenderer_gpuSync(void); // waits for the GPU and begins citro3d's frame, if the recording is open
+bool N3DSRenderer_gpuBegun(void); // citro3d's frame has begun: the GPU wait is behind this frame
 void N3DSRenderer_frameEnd(void);
 // Starts the GPU on the frame so far (it otherwise starts at the frame's end), so it draws while the CPU goes on.
 void N3DSRenderer_submitEarly(void);

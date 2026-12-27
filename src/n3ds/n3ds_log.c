@@ -22,8 +22,17 @@ static u64 gLogStartMs = 0;
 static bool gAtLineStart = true;
 static bool gLogDirty = false;
 static u64 gLastFlushMs = 0;
-static LightLock gLogLock;
+static LightLock gLogLock; // the pending lines
+static LightLock gFileLock; // the file (taken before gLogLock)
 static bool gLogReady = false;
+
+#define N3DS_LOG_BUFFER 16384u
+static char gBuffers[2][N3DS_LOG_BUFFER];
+static char* gPending = gBuffers[0];
+static size_t gPendingLen = 0;
+static LightEvent gFlushEvent;
+static Thread gFlushThread = NULL;
+static volatile bool gFlushQuit = false;
 
 // How many times each format string has been logged (by pointer: the formats are string literals).
 static struct {
@@ -31,8 +40,11 @@ static struct {
     uint32_t count;
 } gRepeats[N3DS_LOG_REPEAT_SLOTS];
 
+static void N3DSLog_flusher(void* unused);
+
 void N3DSLog_init(void) {
     LightLock_Init(&gLogLock);
+    LightLock_Init(&gFileLock);
     gLogReady = true;
     gLogStartMs = osGetTime();
     gLastFlushMs = gLogStartMs;
@@ -40,26 +52,69 @@ void N3DSLog_init(void) {
     remove(N3DS_SD_DIR "log_prev.txt");
     rename(N3DS_SD_DIR "log.txt", N3DS_SD_DIR "log_prev.txt");
     gLogFile = fopen(N3DS_SD_DIR "log.txt", "w");
+    LightEvent_Init(&gFlushEvent, RESET_ONESHOT);
+    // Core 2 (New 3DS), else the main thread's core, below its priority.
+    gFlushThread = threadCreate(N3DSLog_flusher, NULL, 0x4000, 0x3E, 2, false);
+    if (gFlushThread == NULL) gFlushThread = threadCreate(N3DSLog_flusher, NULL, 0x4000, 0x3E, -2, false);
+}
+
+// Writes the pending lines to the card. gLogLock is held only to swap the buffers, so logging doesn't wait for it.
+static void N3DSLog_writeOut(void) {
+    LightLock_Lock(&gFileLock);
+    LightLock_Lock(&gLogLock);
+    char* out = gPending;
+    size_t len = gPendingLen;
+    gPending = out == gBuffers[0] ? gBuffers[1] : gBuffers[0];
+    gPendingLen = 0;
+    gLogDirty = false;
+    LightLock_Unlock(&gLogLock);
+    if (gLogFile != NULL && len > 0) {
+        fwrite(out, 1, len, gLogFile);
+        fflush(gLogFile);
+    }
+    LightLock_Unlock(&gFileLock);
+}
+
+static void N3DSLog_flusher(void* unused) {
+    (void) unused;
+    while (!gFlushQuit) {
+        LightEvent_Wait(&gFlushEvent);
+        N3DSLog_writeOut();
+    }
 }
 
 void N3DSLog_close(void) {
+    if (gFlushThread != NULL) {
+        gFlushQuit = true;
+        LightEvent_Signal(&gFlushEvent);
+        threadJoin(gFlushThread, U64_MAX);
+        threadFree(gFlushThread);
+        gFlushThread = NULL;
+    }
+    if (!gLogReady) return;
+    N3DSLog_writeOut();
+    LightLock_Lock(&gFileLock);
     if (gLogFile != NULL) fclose(gLogFile);
     gLogFile = NULL;
-}
-
-static void N3DSLog_flushLocked(u64 nowMs) {
-    if (gLogFile != NULL && gLogDirty) fflush(gLogFile);
-    gLogDirty = false;
-    gLastFlushMs = nowMs;
+    LightLock_Unlock(&gFileLock);
 }
 
 void N3DSLog_tick(void) {
     if (!gLogReady || !gLogDirty) return;
     u64 nowMs = osGetTime();
     if (nowMs - gLastFlushMs < N3DS_LOG_FLUSH_INTERVAL_MS) return;
-    LightLock_Lock(&gLogLock);
-    N3DSLog_flushLocked(nowMs);
-    LightLock_Unlock(&gLogLock);
+    gLastFlushMs = nowMs;
+    if (gFlushThread != NULL) LightEvent_Signal(&gFlushEvent);
+    else N3DSLog_writeOut();
+}
+
+// Adds to the pending lines (gLogLock held). A burst that overfills the buffer is cut.
+static void N3DSLog_put(const char* text) {
+    size_t len = strlen(text);
+    if (len > N3DS_LOG_BUFFER - gPendingLen) len = N3DS_LOG_BUFFER - gPendingLen;
+    memcpy(gPending + gPendingLen, text, len);
+    gPendingLen += len;
+    gLogDirty = true;
 }
 
 // 0 = log it, 1 = log it with a note that the rest are dropped, 2 = drop it.
@@ -102,18 +157,27 @@ void platformLog(const logType type, const char* format, va_list va) {
     hwtLog(buffer);
 #endif
     if (gLogFile != NULL) {
-        if (gAtLineStart) fprintf(gLogFile, "[%8.3f] ", (double) (osGetTime() - gLogStartMs) / 1000.0);
-        fputs(buffer, gLogFile);
+        char stamp[96];
+        if (gAtLineStart) {
+            snprintf(stamp, sizeof(stamp), "[%8.3f] ", (double) (osGetTime() - gLogStartMs) / 1000.0);
+            N3DSLog_put(stamp);
+        }
+        N3DSLog_put(buffer);
         size_t len = strlen(buffer);
         gAtLineStart = len > 0 && buffer[len - 1] == '\n';
         if (repeat == 1) {
-            if (!gAtLineStart) fputc('\n', gLogFile);
-            fprintf(gLogFile, "[%8.3f] (logged %u times: further copies of this message are dropped)\n",
+            if (!gAtLineStart) N3DSLog_put("\n");
+            snprintf(stamp, sizeof(stamp), "[%8.3f] (logged %u times: further copies of this message are dropped)\n",
                 (double) (osGetTime() - gLogStartMs) / 1000.0, (unsigned) N3DS_LOG_REPEAT_LIMIT);
+            N3DSLog_put(stamp);
             gAtLineStart = true;
         }
-        gLogDirty = true;
-        if (type == LOG_TYPE_ERROR) N3DSLog_flushLocked(osGetTime());
     }
+    bool now = gLogFile != NULL && (type == LOG_TYPE_ERROR || gPendingLen > N3DS_LOG_BUFFER / 2u);
     if (gLogReady) LightLock_Unlock(&gLogLock);
+    // Errors are on the card before going on (a crash may follow); a filling buffer is handed to the thread.
+    if (now) {
+        if (type == LOG_TYPE_ERROR || gFlushThread == NULL) N3DSLog_writeOut();
+        else LightEvent_Signal(&gFlushEvent);
+    }
 }

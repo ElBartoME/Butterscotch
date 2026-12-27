@@ -1149,6 +1149,7 @@ int main(int argc, char** argv) {
         N3DSRenderer_setStretchToScreen(renderer, stretch);
         N3DSRenderer_setFixedScale(renderer, fixedScale);
 
+        bool syncedEarly = piped && N3DSRenderer_gpuBegun();
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
@@ -1248,7 +1249,8 @@ int main(int argc, char** argv) {
         if (piped) {
             waitMs = N3DSRenderer_frameWaitMs();
             gpuMs = N3DSRenderer_frameGpuMs();
-            drawMs -= waitMs;
+            if (!syncedEarly) drawMs -= waitMs;
+            else if (stepMs > waitMs) stepMs -= waitMs;
         }
         double frameTimes[N3DS_FT_COUNT] = {
             [N3DS_FT_FRAME] = N3DSProf_ms(frameEndTick - frameStartTick),

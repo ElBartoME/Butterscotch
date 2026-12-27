@@ -107,10 +107,20 @@ bool N3DSLiveMap_available(void) {
         N3DSGml_getGlobal("mapposx", -1, &px) && N3DSGml_getGlobal("mapposy", -1, &py);
 }
 
+// The last frame's map picture is copied once the GPU is idle (N3DSRenderer_gpuSync): copying it at the start of the
+// frame would make the step wait for the GPU.
+static bool gCaptureDue;
+
 void N3DSLiveMap_beginFrame(void) {
     gLive.frame++;
     if (!gLive.pendingCapture) return;
     gLive.pendingCapture = false;
+    gCaptureDue = true;
+}
+
+void N3DSLiveMap_captureDue(void) {
+    if (!gCaptureDue) return;
+    gCaptureDue = false;
     gLive.haveSnapshot = N3DSRenderer_captureBottomSnapshot(gLive.renderer);
 }
 

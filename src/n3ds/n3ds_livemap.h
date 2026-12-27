@@ -13,5 +13,6 @@ void N3DSLiveMap_init(Runner* runner, Renderer* renderer);
 bool N3DSLiveMap_available(void);
 // Call right after C3D_FrameBegin: keeps last frame's map drawing as the bottom-screen picture when it was redrawn.
 void N3DSLiveMap_beginFrame(void);
+void N3DSLiveMap_captureDue(void); // copies the map picture asked for; the GPU must be idle
 // Draws the map on the bottom screen (call after the game's frame, during play).
 void N3DSLiveMap_draw(void);

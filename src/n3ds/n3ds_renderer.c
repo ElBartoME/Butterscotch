@@ -1,3 +1,4 @@
+#include "n3ds_livemap.h"
 #include "n3ds_renderer.h"
 #include "n3ds_gfx.h"
 #include "n3ds_input.h"
@@ -1473,6 +1474,9 @@ static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, 
     return true;
 }
 
+// Set around a C3D_TexDelete of a texture the GPU isn't reading: the delete doesn't wait for the GPU.
+static bool gTexIdle = false;
+
 static void N3DSRenderer_unloadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
     if (pageIndex >= renderer->atlasPageCount) return;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
@@ -1487,7 +1491,10 @@ static void N3DSRenderer_unloadPage(N3DSRenderer* renderer, uint32_t pageIndex) 
         Tex3DS_TextureFree(page->t3x);
         page->t3x = NULL;
     }
+    // Not drawn by this frame or the one before: the GPU, at most one frame behind, can't be reading it.
+    gTexIdle = page->lastUsedFrame + 2u <= renderer->frameSequence;
     C3D_TexDelete(&page->texture);
+    gTexIdle = false;
     memset(&page->texture, 0, sizeof(page->texture));
     page->ready = false;
     page->lastUsedStamp = 0;
@@ -1857,8 +1864,6 @@ static bool N3DSRenderer_loadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
     if (pageIndex >= renderer->atlasPageCount) return false;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
     if (page->ready) return true;
-    N3DSRenderer_gpuBarrier(); // the page's memory may be one the GPU is still reading (an evicted page's)
-
     if (renderer->atlasVersion == N3DS_ATLAS_VERSION_RAW) {
         char assetPath[256];
         FILE* textureFile = N3DSRenderer_openAssetFile(renderer, "textures.bin", assetPath, sizeof(assetPath));
@@ -5825,7 +5830,7 @@ void __real_C3D_TexDelete(C3D_Tex* tex);
 void __real_C3D_RenderTargetDelete(C3D_RenderTarget* target);
 
 void __wrap_C3D_TexDelete(C3D_Tex* tex) {
-    N3DSRenderer_gpuBarrier();
+    if (!gTexIdle) N3DSRenderer_gpuBarrier();
     if (tex != NULL) N3DSHook_forgetBuffer(tex->data);
     __real_C3D_TexDelete(tex);
 }
@@ -7519,6 +7524,10 @@ bool N3DSRenderer_pipelined(void) {
     return gPipeline;
 }
 
+bool N3DSRenderer_gpuBegun(void) {
+    return gGpuBegun;
+}
+
 void N3DSRenderer_gpuSync(void) {
     if (!gFrameOpen || gGpuBegun) return;
     N3DS_ZONE(N3DS_ZONE_FRAME_WAIT);
@@ -7534,6 +7543,7 @@ void N3DSRenderer_gpuSync(void) {
     N3DSRenderer_noteShown();
     gGateDoneTick = svcGetSystemTick();
     gFrameWaitMs = (double) (gGateDoneTick - start) * 1000.0 / (double) SYSCLOCK_ARM11;
+    N3DSLiveMap_captureDue(); // the GPU is idle and this frame isn't written to it yet
     gFrameGpuMs = C3D_GetDrawingTime();
     if (!gLastFrameEarly) {
         gEarlyWorthIt = gFrameGpuMs >= N3DS_EARLY_MIN_GPU_MS;
