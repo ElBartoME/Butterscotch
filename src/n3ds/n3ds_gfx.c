@@ -48,6 +48,7 @@ typedef struct {
     GfxState state;
 } GfxCommand;
 
+void N3DSRenderer_gpuSync(void); // n3ds_renderer.c
 void __real_C2D_Flush(void);
 void __real_C2D_SceneSize(u32 width, u32 height, bool tilt);
 void __real_C2D_TargetClear(C3D_RenderTarget* target, u32 color);
@@ -138,6 +139,7 @@ N3DSGfxStats N3DSGfx_stats(void) {
 static GfxCommand* gfxPush(u8 type) {
     if (g.commandCount == GFX_MAX_COMMANDS) {
         // A full list goes to the GPU's command buffer now; the vertices stay where they are.
+        N3DSRenderer_gpuSync();
         N3DSGfx_submit();
         if (g.commandCount == GFX_MAX_COMMANDS) g.commandCount--; // no frame to write it out into
     }
@@ -565,6 +567,24 @@ void N3DSGfx_submit(void) {
     g.submitting = false;
 }
 
+bool N3DSGfx_pending(void) {
+    return g.commandCount > 0 && !g.submitting;
+}
+
+bool N3DSGfx_references(const C3D_RenderTarget* target, const void* textureData) {
+    if (g.commandCount == 0) return false;
+    if (target != NULL && g.current == target) return true;
+    for (u32 i = 0; i < g.commandCount; i++) {
+        const GfxCommand* command = &g.commands[i];
+        if (command->type != GFX_CMD_DRAW) {
+            if (target != NULL && command->target == target) return true;
+        } else if (textureData != NULL && command->state.textured && command->state.tex.data == textureData) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void N3DSGfx_setMirror(bool on) {
     if (on == g.mirror) return;
     N3DSGfx_submit(); // what was recorded is written out as it was meant
@@ -577,6 +597,7 @@ bool N3DSGfx_mirroring(void) {
 
 void N3DSGfx_beginCitro2d(void) {
     if (!g.ready) return;
+    N3DSRenderer_gpuSync(); // citro2d draws into the GPU's command buffer itself
     N3DSGfx_submit();
     gfxEmitState(&g.state, 0.0f); // blend, alpha test and scissor as last set
     C2D_Prepare();

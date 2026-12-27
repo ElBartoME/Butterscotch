@@ -59,6 +59,9 @@ N3DSGfxStats N3DSGfx_stats(void);
 // right eye's target: far layers moved by their shift, and surfaces that have a right-eye copy read from that copy.
 // The CPU records the frame once.
 void N3DSGfx_setMirror(bool on);
+// Whether anything is recorded and not written out, and whether it uses this target or these texture pixels.
+bool N3DSGfx_pending(void);
+bool N3DSGfx_references(const C3D_RenderTarget* target, const void* textureData);
 bool N3DSGfx_mirroring(void);
 
 // The renderer's side (n3ds_stereo.inc).

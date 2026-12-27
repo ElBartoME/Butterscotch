@@ -624,7 +624,9 @@ static void N3DS_judgeFrameskip(double frameMs, double stepMs, int32_t steps, do
         }
     } else {
         double oneStep = stepMs / (double) steps;
-        double single = drawMs + (oneStep > gpuMs ? oneStep : gpuMs);
+        // Pipelined, the CPU's whole frame runs beside the GPU's; else only the step does.
+        double single = N3DSRenderer_pipelined() ? (drawMs + oneStep > gpuMs ? drawMs + oneStep : gpuMs)
+                                                 : drawMs + (oneStep > gpuMs ? oneStep : gpuMs);
         calm = single < 14.5 ? calm + 1 : 0;
         if (calm >= 15) gSkipping = false;
     }
@@ -1046,9 +1048,11 @@ int main(int argc, char** argv) {
             N3DSRenderer_frameGate();
         }
         N3DSHwtest_shotPoint();
-        double waitMs = N3DSRenderer_frameWaitMs();
-        double gpuMs = N3DSRenderer_frameGpuMs();
-        if (frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
+        // Pipelined, the wait for the GPU comes at the end of the drawing: both are read there.
+        bool piped = N3DSRenderer_pipelined();
+        double waitMs = piped ? 0.0 : N3DSRenderer_frameWaitMs();
+        double gpuMs = piped ? 0.0 : N3DSRenderer_frameGpuMs();
+        if (!piped && frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
         {
             N3DS_ZONE(N3DS_ZONE_SUBMIT);
             N3DSRenderer_importReadAhead(renderer);
@@ -1241,6 +1245,11 @@ int main(int argc, char** argv) {
         double fsFlushMs = N3DSProf_ms(svcGetSystemTick() - fsFlushStartTick);
         u64 frameEndTick = svcGetSystemTick();
         double drawMs = N3DSProf_ms(frameEndTick - drawStartTick);
+        if (piped) {
+            waitMs = N3DSRenderer_frameWaitMs();
+            gpuMs = N3DSRenderer_frameGpuMs();
+            drawMs -= waitMs;
+        }
         double frameTimes[N3DS_FT_COUNT] = {
             [N3DS_FT_FRAME] = N3DSProf_ms(frameEndTick - frameStartTick),
             [N3DS_FT_STEP] = stepMs,

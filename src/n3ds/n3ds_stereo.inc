@@ -421,6 +421,7 @@ static void N3DSStereo_invalidateSurface(Renderer* base, int32_t surfaceID) {
     if (surface == NULL) return;
     if (gStereo.useList) {
         // Its pixels are about to be replaced by ones both eyes share.
+        N3DSRenderer_gpuSync();
         N3DSGfx_submit();
         N3DSStereo_releaseRight((N3DSRenderer*) base, surface);
     } else {
@@ -1239,7 +1240,9 @@ void N3DSRenderer_stereoSetList(bool on) {
 bool N3DSRenderer_stereoFinish(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
     if (gStereo.useList) {
-        // What follows (the overlays) is drawn for each eye on its own.
+        // What follows (the overlays) is drawn for each eye on its own. The game's drawing is all recorded: now the
+        // wait for the previous frame, and the list goes out.
+        N3DSRenderer_gpuSync();
         N3DSGfx_submit();
         N3DSGfx_setMirror(false);
         N3DSStereo_setShown(gStereo.wanted && (gStereo.listFrame || gStereo.shownLastFrame));

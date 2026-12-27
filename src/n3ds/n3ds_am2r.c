@@ -279,7 +279,7 @@ static RValue hookDamagePlayerPush(MAYBE_UNUSED VMContext* ctx, RValue* args, in
 // Stereoscopic 3D settings: the Display page's 3D row, and in cheats.ini only, how far the layers go: drawables at
 // stereo_far depth or more sit furthest back, those at stereo_mid or more half as far, and stereo_shift is the furthest
 // layer's offset for each eye in the game's pixels at the slider's top.
-static int gStereoFar = 1000, gStereoMid = 50, gStereoShift = 5, gStereoSplit = 1, gStereoList = 1, gSkipHiddenView = 1;
+static int gStereoFar = 1000, gStereoMid = 50, gStereoShift = 5, gStereoSplit = 1, gStereoList = 1, gPipelineOn = 1, gSkipHiddenView = 1;
 static bool gStereoOn = true;
 static const bool gWidth400 = true; // the screen is always 400 wide: the top screen's own width, drawn 1:1
 static double gFullSpace = 106.0;
@@ -289,6 +289,7 @@ static void N3DSAm2r_applyStereo(void) {
     N3DSRenderer_stereoConfigure(gStereoOn, gStereoFar, gStereoMid, (float) gStereoShift);
     N3DSRenderer_stereoSetSplit(gStereoSplit != 0);
     N3DSRenderer_stereoSetList(gStereoList != 0);
+    N3DSRenderer_setPipeline(gPipelineOn != 0);
     N3DSRenderer_setSkipHiddenViews(gSkipHiddenView != 0);
 }
 
@@ -310,6 +311,7 @@ static void N3DSAm2r_loadCheats(void) {
         if (strcmp(name, "stereo_shift") == 0) gStereoShift = value;
         if (strcmp(name, "stereo_split") == 0) gStereoSplit = value;
         if (strcmp(name, "stereo_list") == 0) gStereoList = value;
+        if (strcmp(name, "pipeline") == 0) gPipelineOn = value;
         if (strcmp(name, "skip_hidden_view") == 0) gSkipHiddenView = value;
         for (int i = 0; i < CHEAT_COUNT; i++) {
             if (strcmp(name, kCheatNames[i]) == 0) gAm2r.cheats[i] = value != 0;
@@ -332,6 +334,7 @@ static void N3DSAm2r_saveCheats(void) {
     fprintf(f, "stereo_shift=%d\n", gStereoShift);
     fprintf(f, "stereo_split=%d\n", gStereoSplit);
     fprintf(f, "stereo_list=%d\n", gStereoList);
+    fprintf(f, "pipeline=%d\n", gPipelineOn);
     fprintf(f, "skip_hidden_view=%d\n", gSkipHiddenView);
     fclose(f);
 }

@@ -1843,11 +1843,13 @@ static bool N3DSRenderer_loadIndexed8Page(N3DSRenderer* renderer, N3DSLoadedAtla
 //    (texture and target deletes, page loads) waits for the GPU first (N3DSRenderer_gpuBarrier).
 // citro3d's context (base.c: C3D_Context __C3D_Context) starts with its GX command queue (internal.h).
 extern gxCmdQueue_s __C3D_Context;
+static bool gGpuBegun;
 static bool gEarlyStarted = false;
 extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 
 void N3DSRenderer_gpuBarrier(void) {
-    if (gEarlyStarted) gxCmdQueueWait(&__C3D_Context, -1);
+    // Early: what was submitted of this frame. Before citro3d's frame has begun: the previous frame.
+    if (gEarlyStarted || !gGpuBegun) gxCmdQueueWait(&__C3D_Context, -1);
 }
 
 static bool N3DSRenderer_loadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
@@ -6009,7 +6011,11 @@ static N3DSSurface* N3DSRenderer_getSurface(N3DSRenderer* renderer, int32_t surf
 // citro3d panics on C3D_RenderTargetDelete inside a frame, and GML frees surfaces from any event: targets and
 // textures are queued here and deleted between frames, two frames later (the GPU may still be reading them).
 static void N3DSRenderer_releaseSurfaceTexture(N3DSRenderer* renderer, N3DSSurface* surface) {
-    N3DSGfx_submit(); // while the surface still says which right-eye copy goes with it
+    // In 3D the list needs the surface to say which right-eye copy goes with it: written out first.
+    if (N3DSGfx_mirroring() && N3DSGfx_references(surface->target, surface->texture.data)) {
+        N3DSRenderer_gpuSync();
+        N3DSGfx_submit();
+    }
     N3DSRenderer_flushC2DQueue(renderer);
     N3DSStereo_releaseRight(renderer, surface);
     if (surface->target == NULL && surface->texture.data == NULL) return;
@@ -6060,6 +6066,11 @@ void N3DSRenderer_collectGarbage(Renderer* base, bool all) {
 // that needs the room is queued behind the GPU's reads of them, which is safe because VRAM is only ever written by
 // the GPU. Their render targets go after the frame. Returns true when it freed anything.
 static bool N3DSRenderer_releaseDeferredNow(N3DSRenderer* renderer) {
+    // Draws not yet written out may use what is about to be freed.
+    if (N3DSGfx_pending()) {
+        N3DSRenderer_gpuSync();
+        N3DSGfx_submit();
+    }
     bool freed = false;
     for (ptrdiff_t i = 0; i < arrlen(renderer->deferredSurfaceFrees);) {
         N3DSDeferredSurfaceFree* pending = &renderer->deferredSurfaceFrees[i];
@@ -6092,6 +6103,11 @@ static bool N3DSRenderer_takePooledSurface(N3DSRenderer* renderer, N3DSSurface* 
 // mid-frame, where citro3d won't delete render targets: the pooled textures are idle (two frames old), so their
 // memory goes now and the targets after the frame.
 static void N3DSRenderer_drainSurfacePool(N3DSRenderer* renderer) {
+    // Draws not yet written out may use what is about to be freed.
+    if (N3DSGfx_pending()) {
+        N3DSRenderer_gpuSync();
+        N3DSGfx_submit();
+    }
     for (ptrdiff_t i = 0; i < arrlen(renderer->surfacePool); i++) {
         N3DSDeferredSurfaceFree* entry = &renderer->surfacePool[i];
         if (entry->texture.data != NULL) C3D_TexDelete(&entry->texture);
@@ -6502,6 +6518,7 @@ void N3DSRenderer_setHostScreenBottom(Renderer* base, bool bottom) {
 // Copies a screen's finished color buffer (w x h on screen) into a texture (allocated on first use).
 static bool N3DSRenderer_copyScreen(C3D_RenderTarget* target, uint32_t w, uint32_t h, C3D_Tex* tex, Tex3DS_SubTexture* subtex) {
     N3DSRenderer_frameGate(); // the previous frame must be finished (and not yet cleared)
+    N3DSRenderer_gpuSync();
     if (target == NULL || target->frameBuf.colorBuf == NULL) return false;
     if (tex->data == NULL && !C3D_TexInit(tex, N3DS_FROZEN_TEX_W, N3DS_FROZEN_TEX_H, GPU_RGBA8)) return false;
     const uint32_t fbW = target->frameBuf.width; // 240: the screens are rotated
@@ -6550,7 +6567,10 @@ bool N3DSRenderer_hasBottomSnapshot(Renderer* base) {
 // Frees the frozen frame (call at the start of a frame: the GPU is done with it).
 void N3DSRenderer_dropFrozenTop(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    if (renderer->frozenTop.data != NULL) N3DSRenderer_frameGate(); // the GPU may still be drawing with it
+    if (renderer->frozenTop.data != NULL) {
+        N3DSRenderer_frameGate();
+        N3DSRenderer_gpuSync(); // the GPU may still be drawing with it
+    }
     renderer->frozenTopValid = false;
     if (renderer->frozenTop.data != NULL) C3D_TexDelete(&renderer->frozenTop);
     memset(&renderer->frozenTop, 0, sizeof(renderer->frozenTop));
@@ -7485,8 +7505,22 @@ void N3DSRenderer_setPaceLate(bool on) {
 
 static void N3DSGate_runDeferred(void); // n3ds_gate_vtable.inc
 
-void N3DSRenderer_frameGate(void) {
-    if (gFrameOpen) return;
+// Pipelined: the GPU draws one frame while the CPU prepares the next. The gate only opens the recording (the drawing
+// layer builds its list without the GPU); citro3d's frame, which waits for the previous one to be drawn, begins when
+// the list is written out at the end, or earlier if something needs the GPU idle (N3DSRenderer_gpuSync). Until then
+// the GPU may be reading the previous frame's textures: whatever frees or rewrites them waits (N3DSRenderer_gpuBarrier).
+static bool gPipeline = true; // cheats.ini pipeline
+
+void N3DSRenderer_setPipeline(bool on) {
+    gPipeline = on;
+}
+
+bool N3DSRenderer_pipelined(void) {
+    return gPipeline;
+}
+
+void N3DSRenderer_gpuSync(void) {
+    if (!gFrameOpen || gGpuBegun) return;
     N3DS_ZONE(N3DS_ZONE_FRAME_WAIT);
     u64 start = svcGetSystemTick();
     if (gPaceLate) {
@@ -7495,6 +7529,7 @@ void N3DSRenderer_frameGate(void) {
     } else {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     }
+    gGpuBegun = true;
     N3DSRenderer_installShownHook();
     N3DSRenderer_noteShown();
     gGateDoneTick = svcGetSystemTick();
@@ -7506,17 +7541,22 @@ void N3DSRenderer_frameGate(void) {
     } else if (++gEarlyFrames >= N3DS_EARLY_PROBE_FRAMES) {
         gEarlyWorthIt = false;
     }
+}
+
+void N3DSRenderer_frameGate(void) {
+    if (gFrameOpen) return;
     gFrameOpen = true;
     gEarlyDraws = 0;
     gEarlyNextAt = N3DS_EARLY_FIRST_DRAWS;
     gEarlySplits = 0;
+    if (!gPipeline) N3DSRenderer_gpuSync();
     N3DSStereo_frameOpened();
     N3DSGate_runDeferred();
 }
 
 void N3DSRenderer_submitEarly(void) {
     // Not in 3D from the drawing list: the list is written out once, when the frame is complete.
-    if (!gFrameOpen || N3DSGfx_mirroring()) return;
+    if (!gGpuBegun || N3DSGfx_mirroring()) return;
     // Only worth it when the GPU has a lot to do: started early, the CPU waits at the frame's end for that part to
     // finish, where a short frame would have run during the next step. (Once started, it is kept up.)
     if (!gEarlyStarted && !gEarlyWorthIt) return;
@@ -7530,12 +7570,15 @@ void N3DSRenderer_submitEarly(void) {
 }
 
 void N3DSRenderer_beforeGxCommand(void) {
+    // What was recorded goes first, and the GPU has to be done with the frame before.
+    N3DSRenderer_gpuSync();
     if (gFrameOpen) N3DSGfx_submit();
     if (gEarlyStarted) N3DSRenderer_submitEarly();
 }
 
 void N3DSRenderer_frameEnd(void) {
     N3DSRenderer_frameGate();
+    N3DSRenderer_gpuSync();
     N3DSHook_drawPendingClear();
     gLastFrameEarly = gEarlyStarted;
     if (gEarlyStarted) {
@@ -7549,6 +7592,7 @@ void N3DSRenderer_frameEnd(void) {
     }
     C3D_FrameEnd(0);
     gFrameOpen = false;
+    gGpuBegun = false;
 }
 
 bool N3DSRenderer_frameIsOpen(void) {
