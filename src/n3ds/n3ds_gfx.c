@@ -443,9 +443,19 @@ static void gfxCover(GfxState* state, float u0, float v0, float u1, float v1, u3
     gfxDrawQuads(quad, 1u);
 }
 
-// A clear is a draw: it keeps its place in the order without splitting the command list or adding to citro3d's GX
-// queue (32 entries; a full one is a panic), which a memory fill per target and eye would.
+// citro3d's context starts with its GX command queue (32 entries; a full one is a panic).
+extern gxCmdQueue_s __C3D_Context;
+// A frame still adds its last command list and up to three screen transfers.
+#define GFX_FILL_QUEUE_LIMIT 22
+
+// A clear is a memory fill (much faster than drawing over the target) while the queue has room: two entries, the list so
+// far and the fill. After that it is drawn.
 static void gfxClear(C3D_RenderTarget* target, u32 color) {
+    if (__C3D_Context.numEntries < GFX_FILL_QUEUE_LIMIT) {
+        __real_C3D_FrameSplit(GX_CMDLIST_FLUSH);
+        __real_C3D_FrameBufClear(&target->frameBuf, C3D_CLEAR_COLOR, __builtin_bswap32(color), 0);
+        return;
+    }
     GfxState state;
     memset(&state, 0, sizeof(state));
     state.sceneW = target->frameBuf.width;
