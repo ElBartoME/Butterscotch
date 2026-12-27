@@ -50,9 +50,6 @@ void N3DSRenderer_importReadAhead(Renderer* renderer);
 // previous frame and the vblank); frameEnd submits it.
 void N3DSRenderer_frameGate(void);
 void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (comparisons)
-// The GPU draws one frame while the next is prepared (on by default).
-void N3DSRenderer_setPipeline(bool on);
-bool N3DSRenderer_pipelined(void);
 void N3DSRenderer_gpuSync(void); // waits for the GPU and begins citro3d's frame, if the recording is open
 bool N3DSRenderer_gpuBegun(void); // citro3d's frame has begun: the GPU wait is behind this frame
 void N3DSRenderer_frameEnd(void);
@@ -70,7 +67,6 @@ bool N3DSRenderer_isTPAGOpaque(Renderer* renderer, int32_t tpagIndex);
 bool N3DSRenderer_frameIsOpen(void);
 double N3DSRenderer_frameWaitMs(void);
 double N3DSRenderer_frameGpuMs(void);
-double N3DSRenderer_takeStereoReplayMs(void);
 void N3DSRenderer_takeShown(int which, uint32_t interval[4], uint32_t margin[4]);
 C3D_RenderTarget* N3DSRenderer_getTopTarget(Renderer* renderer);
 C3D_RenderTarget* N3DSRenderer_getTopTargetRight(Renderer* renderer);
@@ -82,8 +78,6 @@ void N3DSRenderer_collectGarbage(Renderer* renderer, bool all);
 void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDepth, float maxShift);
 bool N3DSRenderer_stereoEnabled(void);
 void N3DSRenderer_stereoSetEnabled(bool enabled);
-void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
-void N3DSRenderer_stereoSetList(bool on);  // the right eye from the drawing list (on by default)
 // The top screen's overlays (the pause screen's frozen frame, the FPS counter, ...) in 3D: draw them again between
 // these when begin says so. frozen: the frozen frame is shown.
 bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);
@@ -100,7 +94,6 @@ void N3DSRenderer_logVramState(Renderer* renderer, const char* tag);
 #endif
 void N3DSRenderer_stereoStatus(char* out, size_t size); // a line for the debug monitor
 // Views drawn into a surface nothing reads are not drawn (their Draw events still run); on by default.
-void N3DSRenderer_setSkipHiddenViews(bool on);
 void N3DSRenderer_stereoPrepare(Renderer* renderer, bool gameOnTop);
 bool N3DSRenderer_stereoFinish(Renderer* renderer);
 void N3DSRenderer_holdTopPicture(Renderer* renderer);

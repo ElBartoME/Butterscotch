@@ -624,9 +624,8 @@ static void N3DS_judgeFrameskip(double frameMs, double stepMs, int32_t steps, do
         }
     } else {
         double oneStep = stepMs / (double) steps;
-        // Pipelined, the CPU's whole frame runs beside the GPU's; else only the step does.
-        double single = N3DSRenderer_pipelined() ? (drawMs + oneStep > gpuMs ? drawMs + oneStep : gpuMs)
-                                                 : drawMs + (oneStep > gpuMs ? oneStep : gpuMs);
+        // The CPU's whole frame runs beside the GPU's.
+        double single = drawMs + oneStep > gpuMs ? drawMs + oneStep : gpuMs;
         calm = single < 14.5 ? calm + 1 : 0;
         if (calm >= 15) gSkipping = false;
     }
@@ -937,7 +936,7 @@ int main(int argc, char** argv) {
     u64 lastSlowLogMs = 0;
     struct {
         uint32_t frames;
-        double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs, replayMs;
+        double stepMs, waitMs, drawMs, frameMs, worstMs, flushes, instances, gpuMs;
         // Time from one frame's start to the next (the cadence the player sees): buckets and spread.
         uint32_t interval[5], tick[3], span[5];
         double intervalSum, intervalSumSq;
@@ -1000,7 +999,6 @@ int main(int argc, char** argv) {
 #ifdef N3DS_FRAME_PROFILER
         N3DSZone_exit(&inputZone);
 #endif
-        bool frameOpenBeforeStep = N3DSRenderer_frameIsOpen();
         u64 stepStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_STEP);
@@ -1042,17 +1040,11 @@ int main(int argc, char** argv) {
         }
         N3DSAm2rNative_flushGui(); // oControl's HUD drawing, held back so that the step could run before the GPU wait
         double stepMs = (double) (svcGetSystemTick() - stepStartTick) * 1000.0 / (double) SYSCLOCK_ARM11;
-        bool frameOpenedInStep = !frameOpenBeforeStep && N3DSRenderer_frameIsOpen();
         {
             N3DS_ZONE(N3DS_ZONE_SUBMIT);
             N3DSRenderer_frameGate();
         }
         N3DSHwtest_shotPoint();
-        // Pipelined, the wait for the GPU comes at the end of the drawing: both are read there.
-        bool piped = N3DSRenderer_pipelined();
-        double waitMs = piped ? 0.0 : N3DSRenderer_frameWaitMs();
-        double gpuMs = piped ? 0.0 : N3DSRenderer_frameGpuMs();
-        if (!piped && frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
         {
             N3DS_ZONE(N3DS_ZONE_SUBMIT);
             N3DSRenderer_importReadAhead(renderer);
@@ -1067,10 +1059,10 @@ int main(int argc, char** argv) {
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;
                 logInfo("Room perf: %s %lu frames, %.1f fps; avg step %.2f + wait %.2f + draw %.2f ms (frame %.2f), worst %.0f ms; "
-                        "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances; right eye %.2f ms\n",
+                        "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances\n",
                     lastRoom->name, (unsigned long) roomStats.frames, n * 1000.0 / (roomStats.frameMs > 0.0 ? roomStats.frameMs : 1.0),
                     roomStats.stepMs / n, roomStats.waitMs / n, roomStats.drawMs / n, roomStats.frameMs / n, roomStats.worstMs,
-                    roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n, roomStats.replayMs / n);
+                    roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n);
                 logInfo("Room tick: %s refreshes per frame: 1: %lu, 2: %lu, 3+: %lu; drawing span (from the gate to the end) under 12 ms: %lu, 12-14: %lu, 14-15.5: %lu, 15.5-16.7: %lu, over 16.7: %lu\n",
                     lastRoom->name, (unsigned long) roomStats.tick[0], (unsigned long) roomStats.tick[1], (unsigned long) roomStats.tick[2],
                     (unsigned long) roomStats.span[0], (unsigned long) roomStats.span[1], (unsigned long) roomStats.span[2],
@@ -1149,7 +1141,7 @@ int main(int argc, char** argv) {
         N3DSRenderer_setStretchToScreen(renderer, stretch);
         N3DSRenderer_setFixedScale(renderer, fixedScale);
 
-        bool syncedEarly = piped && N3DSRenderer_gpuBegun();
+        bool syncedEarly = N3DSRenderer_gpuBegun();
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
@@ -1246,12 +1238,11 @@ int main(int argc, char** argv) {
         double fsFlushMs = N3DSProf_ms(svcGetSystemTick() - fsFlushStartTick);
         u64 frameEndTick = svcGetSystemTick();
         double drawMs = N3DSProf_ms(frameEndTick - drawStartTick);
-        if (piped) {
-            waitMs = N3DSRenderer_frameWaitMs();
-            gpuMs = N3DSRenderer_frameGpuMs();
-            if (!syncedEarly) drawMs -= waitMs;
-            else if (stepMs > waitMs) stepMs -= waitMs;
-        }
+        // The wait for the GPU comes at the end of the drawing (or earlier, inside the step): both are read here.
+        double waitMs = N3DSRenderer_frameWaitMs();
+        double gpuMs = N3DSRenderer_frameGpuMs();
+        if (!syncedEarly) drawMs -= waitMs;
+        else if (stepMs > waitMs) stepMs -= waitMs;
         double frameTimes[N3DS_FT_COUNT] = {
             [N3DS_FT_FRAME] = N3DSProf_ms(frameEndTick - frameStartTick),
             [N3DS_FT_STEP] = stepMs,
@@ -1273,7 +1264,6 @@ int main(int argc, char** argv) {
             roomStats.stepMs += stepMs;
             roomStats.waitMs += waitMs;
             roomStats.drawMs += drawMs;
-            roomStats.replayMs += N3DSRenderer_takeStereoReplayMs();
             roomStats.frameMs += frameTimes[N3DS_FT_FRAME];
             roomStats.gpuMs += gpuMs;
             roomStats.interval[intervalMs < 15.0 ? 0 : intervalMs < 18.0 ? 1 : intervalMs < 25.0 ? 2 : intervalMs < 40.0 ? 3 : 4]++;
