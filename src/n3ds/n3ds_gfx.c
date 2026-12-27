@@ -12,6 +12,8 @@
 // Vertices per frame: 4 per quad, 80 bytes a quad, two buffers (2 MB of linear memory). No VRAM.
 #define GFX_MAX_QUADS 12288u
 #define GFX_MAX_COMMANDS 4096u
+// Kept back from recording for the quads added while writing the list out (clears and right-eye copies).
+#define GFX_SUBMIT_QUADS 128u
 // GPU command words left free while the list is written out: running out of the buffer is a panic in libctru.
 #define GFX_CMDBUF_RESERVE_WORDS 0x1000u
 
@@ -83,6 +85,7 @@ static struct {
     C3D_Mtx projection;
     float emittedDx;
     bool mirror;
+    bool inFrame; // between C3D_FrameBegin and C3D_FrameEnd: only then can the list be written out
     bool submitting;
     C3D_RenderTarget* current; // the target the written-out list is at
     // citro3d keeps the pointer it is given, so the bound texture cannot live in the command list; two in turn, so
@@ -135,6 +138,7 @@ static GfxCommand* gfxPush(u8 type) {
     if (g.commandCount == GFX_MAX_COMMANDS) {
         // A full list goes to the GPU's command buffer now; the vertices stay where they are.
         N3DSGfx_submit();
+        if (g.commandCount == GFX_MAX_COMMANDS) g.commandCount--; // no frame to write it out into
     }
     GfxCommand* command = &g.commands[g.commandCount++];
     command->type = type;
@@ -143,7 +147,7 @@ static GfxCommand* gfxPush(u8 type) {
 
 // Room for one quad in the batch of the current state and this texture (NULL: vertex colours only).
 static GfxVertex* gfxQuad(const C3D_Tex* tex) {
-    if (g.quads == GFX_MAX_QUADS) {
+    if (g.quads >= GFX_MAX_QUADS - GFX_SUBMIT_QUADS) {
         g.dropped++;
         return NULL;
     }
@@ -397,15 +401,43 @@ static void gfxDrawQuads(u32 firstQuad, u32 quadCount) {
     g.batches++;
 }
 
-static void gfxClear(C3D_RenderTarget* target, u32 color) {
-    // After what was drawn before it: the fill follows the split.
-    __real_C3D_FrameSplit(0);
-    __real_C3D_FrameBufClear(&target->frameBuf, C3D_CLEAR_ALL, __builtin_bswap32(color), 0);
-}
-
 static void gfxDrawOn(C3D_RenderTarget* target) {
     __real_C3D_FrameDrawOn(target);
     g.stateEmitted = false; // the viewport and scissor are the new target's
+}
+
+// A quad over all of the target being drawn on, outside the recorded ones. The state's scene size is the area it covers.
+static void gfxCover(GfxState* state, float u0, float v0, float u1, float v1, u32 color) {
+    if (g.quads >= GFX_MAX_QUADS || !gfxHasCommandRoom()) {
+        g.dropped++;
+        return;
+    }
+    state->blendColorEq = state->blendAlphaEq = GPU_BLEND_ADD;
+    state->blendSrc = state->blendSrcAlpha = GPU_ONE;
+    state->blendDst = state->blendDstAlpha = GPU_ZERO;
+    state->alphaFunc = GPU_ALWAYS;
+    GfxVertex* v = &g.vertices[g.buffer][g.quads * 4u];
+    float w = state->sceneW, h = state->sceneH;
+    gfxVertex(&v[0], 0.0f, 0.0f, u0, v0, color);
+    gfxVertex(&v[1], w, 0.0f, u1, v0, color);
+    gfxVertex(&v[2], 0.0f, h, u0, v1, color);
+    gfxVertex(&v[3], w, h, u1, v1, color);
+    GSPGPU_FlushDataCache(v, 4u * sizeof(GfxVertex));
+    u32 quad = g.quads++;
+    if (g.flushed == quad) g.flushed = g.quads;
+    gfxEmitState(state, 0.0f);
+    gfxDrawQuads(quad, 1u);
+}
+
+// A clear is a draw: it keeps its place in the order without splitting the command list or adding to citro3d's GX
+// queue (32 entries; a full one is a panic), which a memory fill per target and eye would.
+static void gfxClear(C3D_RenderTarget* target, u32 color) {
+    GfxState state;
+    memset(&state, 0, sizeof(state));
+    state.sceneW = target->frameBuf.width;
+    state.sceneH = target->frameBuf.height;
+    gfxDrawOn(target);
+    gfxCover(&state, 0.0f, 0.0f, 0.0f, 0.0f, color);
 }
 
 // Commands [first, end) of one target, for one eye (0 left, 1 right). right: that target's right-eye one, or NULL.
@@ -413,13 +445,15 @@ static void gfxRun(u32 first, u32 end, C3D_RenderTarget* target, int eye, C3D_Re
     for (u32 i = first; i < end; i++) {
         const GfxCommand* command = &g.commands[i];
         if (command->type == GFX_CMD_CLEAR) {
+            C3D_RenderTarget* drawing = eye ? right : target;
             if (command->target == target) {
-                gfxClear(eye ? right : target, command->clearColor);
+                gfxClear(drawing, command->clearColor);
             } else if (eye == 0) {
                 // Another target's clear: both of its eyes now, as its place in the order is here.
                 gfxClear(command->target, command->clearColor);
                 C3D_RenderTarget* other = g.mirror ? N3DSEye_target(command->target) : NULL;
                 if (other != NULL) gfxClear(other, command->clearColor);
+                if (drawing != NULL) gfxDrawOn(drawing);
             }
             continue;
         }
@@ -443,7 +477,6 @@ static void gfxRun(u32 first, u32 end, C3D_RenderTarget* target, int eye, C3D_Re
 
 // A new right-eye target starts as the left one is: the whole texture, drawn 1:1.
 static void gfxCopy(const C3D_Tex* from, C3D_RenderTarget* to) {
-    if (g.quads == GFX_MAX_QUADS || !gfxHasCommandRoom()) return;
     GfxState state;
     memset(&state, 0, sizeof(state));
     state.tex = *from;
@@ -451,22 +484,8 @@ static void gfxCopy(const C3D_Tex* from, C3D_RenderTarget* to) {
     state.textured = 1;
     state.sceneW = from->width;
     state.sceneH = from->height;
-    state.blendColorEq = state.blendAlphaEq = GPU_BLEND_ADD;
-    state.blendSrc = state.blendSrcAlpha = GPU_ONE;
-    state.blendDst = state.blendDstAlpha = GPU_ZERO;
-    state.alphaFunc = GPU_ALWAYS;
-    GfxVertex* v = &g.vertices[g.buffer][g.quads * 4u];
-    float w = from->width, h = from->height;
-    gfxVertex(&v[0], 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFFu);
-    gfxVertex(&v[1], w, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
-    gfxVertex(&v[2], 0.0f, h, 0.0f, 0.0f, 0xFFFFFFFFu);
-    gfxVertex(&v[3], w, h, 1.0f, 0.0f, 0xFFFFFFFFu);
-    GSPGPU_FlushDataCache(v, 4u * sizeof(GfxVertex));
-    u32 quad = g.quads++;
-    if (g.flushed == quad) g.flushed = g.quads;
     gfxDrawOn(to);
-    gfxEmitState(&state, 0.0f);
-    gfxDrawQuads(quad, 1u);
+    gfxCover(&state, 0.0f, 1.0f, 1.0f, 0.0f, 0xFFFFFFFFu);
 }
 
 // The right eye's target for the commands [first, end), or NULL when both eyes see the same.
@@ -497,7 +516,7 @@ static C3D_RenderTarget* gfxRightTarget(C3D_RenderTarget* target, u32 first, u32
 
 void N3DSGfx_submit(void) {
     // (Making a right-eye target can free memory, which may come back here.)
-    if (!g.ready || g.commandCount == 0 || g.submitting) return;
+    if (!g.ready || !g.inFrame || g.commandCount == 0 || g.submitting) return;
     g.submitting = true;
     gfxFlushVertices();
     u32 count = g.commandCount;
@@ -569,34 +588,44 @@ void __wrap_C3D_SetScissor(GPU_SCISSORMODE mode, u32 left, u32 top, u32 right, u
 
 void __wrap_C3D_FrameSplit(u8 flags) {
     N3DSGfx_submit();
-    __real_C3D_FrameSplit(flags);
+    __real_C3D_FrameSplit(flags | GX_CMDLIST_FLUSH);
 }
+
+void N3DSRenderer_beforeGxCommand(void); // n3ds_renderer.c
 
 // citro3d's own GX work splits the command list itself, out of the wrap's reach: what was recorded before it goes first.
 void __wrap_C3D_FrameBufClear(C3D_FrameBuf* frameBuf, C3D_ClearBits clearBits, u32 clearColor, u32 clearDepth) {
-    N3DSGfx_submit();
+    N3DSRenderer_beforeGxCommand();
     __real_C3D_FrameBufClear(frameBuf, clearBits, clearColor, clearDepth);
 }
 
 void __wrap_C3D_SyncDisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags) {
-    N3DSGfx_submit();
+    N3DSRenderer_beforeGxCommand();
     __real_C3D_SyncDisplayTransfer(inadr, indim, outadr, outdim, flags);
 }
 
 void __wrap_C3D_SyncTextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 size, u32 flags) {
-    N3DSGfx_submit();
+    N3DSRenderer_beforeGxCommand();
     __real_C3D_SyncTextureCopy(inadr, indim, outadr, outdim, size, flags);
 }
 
 void __wrap_C3D_SyncMemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
     u16 control1) {
-    N3DSGfx_submit();
+    N3DSRenderer_beforeGxCommand();
     __real_C3D_SyncMemoryFill(buf0a, buf0v, buf0e, control0, buf1a, buf1v, buf1e, control1);
+}
+
+bool __wrap_C3D_FrameBegin(u8 flags) {
+    bool __real_C3D_FrameBegin(u8 flags);
+    bool begun = __real_C3D_FrameBegin(flags);
+    if (begun) g.inFrame = true;
+    return begun;
 }
 
 void __wrap_C3D_FrameEnd(u8 flags) {
     N3DSGfx_submit();
     __real_C3D_FrameEnd(flags);
+    g.inFrame = false;
     if (!g.ready) return;
     g.stats.quads = g.quads;
     g.stats.batches = g.batches;

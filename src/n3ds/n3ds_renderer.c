@@ -5968,7 +5968,6 @@ void __wrap_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, floa
 void __wrap_C2D_TargetClear(C3D_RenderTarget* target, u32 color) {
     if (gPendingClearTarget == target) gPendingClearTarget = NULL; // cleared anyway
     else N3DSHook_drawPendingClear();
-    N3DSRenderer_beforeGxCommand();
     N3DSGfx_targetClear(target, color);
     N3DSHook_targetCleared(target, (color >> 24) == 0u, color == 0u);
 }
@@ -7504,7 +7503,8 @@ void N3DSRenderer_frameGate(void) {
 }
 
 void N3DSRenderer_submitEarly(void) {
-    if (!gFrameOpen) return;
+    // Not in 3D from the drawing list: the list is written out once, when the frame is complete.
+    if (!gFrameOpen || N3DSGfx_mirroring()) return;
     N3DS_ZONE(N3DS_ZONE_SUBMIT);
     N3DSGfx_submit();
     GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);

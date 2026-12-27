@@ -74,7 +74,7 @@ target_link_options(butterscotch PRIVATE -Wl,--wrap=C2D_DrawImage -Wl,--wrap=C2D
     -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_RenderTargetDelete -Wl,--wrap=C3D_AlphaBlend -Wl,--wrap=C3D_AlphaTest
     -Wl,--wrap=C2D_Flush -Wl,--wrap=C3D_SetScissor -Wl,--wrap=C3D_FrameSplit -Wl,--wrap=C3D_FrameEnd
     -Wl,--wrap=C3D_FrameBufClear -Wl,--wrap=C3D_SyncDisplayTransfer -Wl,--wrap=C3D_SyncTextureCopy
-    -Wl,--wrap=C3D_SyncMemoryFill)
+    -Wl,--wrap=C3D_SyncMemoryFill -Wl,--wrap=C3D_FrameBegin)
 
 # The vertex shader of the drawing layer (n3ds_gfx.c).
 find_program(N3DS_PICASSO picasso HINTS "${DEVKITPRO}/tools/bin" REQUIRED)
