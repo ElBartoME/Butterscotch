@@ -35,6 +35,7 @@ typedef struct {
     u8 textured;
     u8 blendColorEq, blendAlphaEq, blendSrc, blendDst, blendSrcAlpha, blendDstAlpha;
     u8 alphaTest, alphaFunc, alphaRef;
+    s8 shift; // 3D: how far the eyes see this draw apart, in pixels of the target (each eye moves it by this much)
 } GfxState;
 
 typedef struct {
@@ -80,6 +81,10 @@ static struct {
     bool stateEmitted;
     GfxState emitted;
     C3D_Mtx projection;
+    float emittedDx;
+    bool mirror;
+    bool submitting;
+    C3D_RenderTarget* current; // the target the written-out list is at
     // citro3d keeps the pointer it is given, so the bound texture cannot live in the command list; two in turn, so
     // that each bind hands it another one.
     C3D_Tex boundTex[2];
@@ -142,6 +147,7 @@ static GfxVertex* gfxQuad(const C3D_Tex* tex) {
         g.dropped++;
         return NULL;
     }
+    g.state.shift = (s8) (g.mirror ? N3DSEye_shift() : 0);
     g.state.textured = tex != NULL;
     if (tex != NULL) g.state.tex = *tex;
     else memset(&g.state.tex, 0, sizeof(g.state.tex));
@@ -331,13 +337,15 @@ static void gfxBindPipeline(void) {
 }
 
 // Tells the GPU what differs between what it has and this state.
-static void gfxEmitState(const GfxState* state) {
+static void gfxEmitState(const GfxState* state, float dx) {
     gfxBindPipeline();
     const GfxState* old = &g.emitted;
     bool all = !g.stateEmitted;
 
-    if (all || state->sceneW != old->sceneW || state->sceneH != old->sceneH || state->tilt != old->tilt) {
+    if (all || state->sceneW != old->sceneW || state->sceneH != old->sceneH || state->tilt != old->tilt || dx != g.emittedDx) {
         (state->tilt ? Mtx_OrthoTilt : Mtx_Ortho)(&g.projection, 0.0f, state->sceneW, state->sceneH, 0.0f, 1.0f, -1.0f, true);
+        if (dx != 0.0f) Mtx_Translate(&g.projection, dx, 0.0f, 0.0f, true);
+        g.emittedDx = dx;
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g.uProj, &g.projection);
     }
     if (all || state->textured != old->textured) {
@@ -384,42 +392,150 @@ static void gfxFlushVertices(void) {
     g.flushed = g.quads;
 }
 
+static void gfxDrawQuads(u32 firstQuad, u32 quadCount) {
+    C3D_DrawElements(GPU_TRIANGLES, (int) (quadCount * 6u), C3D_UNSIGNED_SHORT, &g.indices[firstQuad * 6u]);
+    g.batches++;
+}
+
+static void gfxClear(C3D_RenderTarget* target, u32 color) {
+    // After what was drawn before it: the fill follows the split.
+    __real_C3D_FrameSplit(0);
+    __real_C3D_FrameBufClear(&target->frameBuf, C3D_CLEAR_ALL, __builtin_bswap32(color), 0);
+}
+
+static void gfxDrawOn(C3D_RenderTarget* target) {
+    __real_C3D_FrameDrawOn(target);
+    g.stateEmitted = false; // the viewport and scissor are the new target's
+}
+
+// Commands [first, end) of one target, for one eye (0 left, 1 right). right: that target's right-eye one, or NULL.
+static void gfxRun(u32 first, u32 end, C3D_RenderTarget* target, int eye, C3D_RenderTarget* right) {
+    for (u32 i = first; i < end; i++) {
+        const GfxCommand* command = &g.commands[i];
+        if (command->type == GFX_CMD_CLEAR) {
+            if (command->target == target) {
+                gfxClear(eye ? right : target, command->clearColor);
+            } else if (eye == 0) {
+                // Another target's clear: both of its eyes now, as its place in the order is here.
+                gfxClear(command->target, command->clearColor);
+                C3D_RenderTarget* other = g.mirror ? N3DSEye_target(command->target) : NULL;
+                if (other != NULL) gfxClear(other, command->clearColor);
+            }
+            continue;
+        }
+        if (!gfxHasCommandRoom()) {
+            g.dropped += command->quadCount;
+            continue;
+        }
+        float dx = right != NULL ? (float) (eye ? command->state.shift : -command->state.shift) : 0.0f;
+        C3D_Tex eyeTexture;
+        if (eye && command->state.textured && N3DSEye_texture(command->state.tex.data, &eyeTexture)) {
+            GfxState state = command->state;
+            eyeTexture.param = state.tex.param;
+            state.tex = eyeTexture;
+            gfxEmitState(&state, dx);
+        } else {
+            gfxEmitState(&command->state, dx);
+        }
+        gfxDrawQuads(command->firstQuad, command->quadCount);
+    }
+}
+
+// A new right-eye target starts as the left one is: the whole texture, drawn 1:1.
+static void gfxCopy(const C3D_Tex* from, C3D_RenderTarget* to) {
+    if (g.quads == GFX_MAX_QUADS || !gfxHasCommandRoom()) return;
+    GfxState state;
+    memset(&state, 0, sizeof(state));
+    state.tex = *from;
+    state.tex.param = 0; // nearest, clamped
+    state.textured = 1;
+    state.sceneW = from->width;
+    state.sceneH = from->height;
+    state.blendColorEq = state.blendAlphaEq = GPU_BLEND_ADD;
+    state.blendSrc = state.blendSrcAlpha = GPU_ONE;
+    state.blendDst = state.blendDstAlpha = GPU_ZERO;
+    state.alphaFunc = GPU_ALWAYS;
+    GfxVertex* v = &g.vertices[g.buffer][g.quads * 4u];
+    float w = from->width, h = from->height;
+    gfxVertex(&v[0], 0.0f, 0.0f, 0.0f, 1.0f, 0xFFFFFFFFu);
+    gfxVertex(&v[1], w, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    gfxVertex(&v[2], 0.0f, h, 0.0f, 0.0f, 0xFFFFFFFFu);
+    gfxVertex(&v[3], w, h, 1.0f, 0.0f, 0xFFFFFFFFu);
+    GSPGPU_FlushDataCache(v, 4u * sizeof(GfxVertex));
+    u32 quad = g.quads++;
+    if (g.flushed == quad) g.flushed = g.quads;
+    gfxDrawOn(to);
+    gfxEmitState(&state, 0.0f);
+    gfxDrawQuads(quad, 1u);
+}
+
+// The right eye's target for the commands [first, end), or NULL when both eyes see the same.
+static C3D_RenderTarget* gfxRightTarget(C3D_RenderTarget* target, u32 first, u32 end) {
+    bool wanted = false, draws = false;
+    for (u32 i = first; i < end && !wanted; i++) {
+        const GfxCommand* command = &g.commands[i];
+        if (command->type != GFX_CMD_DRAW) continue;
+        draws = true;
+        C3D_Tex unused;
+        wanted = command->state.shift != 0 ||
+            (command->state.textured && N3DSEye_texture(command->state.tex.data, &unused));
+    }
+    C3D_RenderTarget* right = N3DSEye_target(target);
+    if (right == NULL && wanted) {
+        const C3D_Tex* from = NULL;
+        right = N3DSEye_makeTarget(target, &from);
+        if (right != NULL && from != NULL) {
+            gfxCopy(from, right);
+            gfxDrawOn(target);
+        }
+    } else if (right != NULL && !wanted && draws && g.commands[first].type == GFX_CMD_CLEAR &&
+        g.commands[first].target == target && N3DSEye_drop(target)) {
+        right = NULL; // cleared and drawn again the same for both eyes
+    }
+    return right;
+}
+
 void N3DSGfx_submit(void) {
-    if (!g.ready || g.commandCount == 0) return;
+    // (Making a right-eye target can free memory, which may come back here.)
+    if (!g.ready || g.commandCount == 0 || g.submitting) return;
+    g.submitting = true;
     gfxFlushVertices();
     u32 count = g.commandCount;
-    g.commandCount = 0;
-    for (u32 i = 0; i < count; i++) {
-        const GfxCommand* command = &g.commands[i];
-        switch (command->type) {
-            case GFX_CMD_TARGET:
-                __real_C3D_FrameDrawOn(command->target);
-                g.stateEmitted = false; // the viewport and scissor are the new target's
-                break;
-            case GFX_CMD_CLEAR:
-                // After what was drawn before it: the fill follows the split.
-                __real_C3D_FrameSplit(0);
-                __real_C3D_FrameBufClear(&command->target->frameBuf, C3D_CLEAR_ALL,
-                    __builtin_bswap32(command->clearColor), 0);
-                break;
-            default:
-                if (!gfxHasCommandRoom()) {
-                    g.dropped += command->quadCount;
-                    break;
-                }
-                gfxEmitState(&command->state);
-                C3D_DrawElements(GPU_TRIANGLES, (int) (command->quadCount * 6u), C3D_UNSIGNED_SHORT,
-                    &g.indices[command->firstQuad * 6u]);
-                g.batches++;
-                break;
+    for (u32 i = 0; i < count;) {
+        if (g.commands[i].type == GFX_CMD_TARGET) {
+            g.current = g.commands[i++].target;
+            gfxDrawOn(g.current);
+        }
+        u32 first = i;
+        while (i < count && g.commands[i].type != GFX_CMD_TARGET) i++;
+        if (i == first) continue;
+        C3D_RenderTarget* target = g.current;
+        C3D_RenderTarget* right = g.mirror && target != NULL ? gfxRightTarget(target, first, i) : NULL;
+        gfxRun(first, i, target, 0, right);
+        if (right != NULL) {
+            gfxDrawOn(right);
+            gfxRun(first, i, target, 1, right);
+            gfxDrawOn(target);
         }
     }
+    g.commandCount = 0;
+    g.submitting = false;
+}
+
+void N3DSGfx_setMirror(bool on) {
+    if (on == g.mirror) return;
+    N3DSGfx_submit(); // what was recorded is written out as it was meant
+    g.mirror = on && g.ready;
+}
+
+bool N3DSGfx_mirroring(void) {
+    return g.mirror;
 }
 
 void N3DSGfx_beginCitro2d(void) {
     if (!g.ready) return;
     N3DSGfx_submit();
-    gfxEmitState(&g.state); // blend, alpha test and scissor as last set
+    gfxEmitState(&g.state, 0.0f); // blend, alpha test and scissor as last set
     C2D_Prepare();
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR); // the screens have no depth buffer
     __real_C2D_SceneSize(g.state.tilt ? g.state.sceneH : g.state.sceneW, g.state.tilt ? g.state.sceneW : g.state.sceneH,
@@ -497,4 +613,5 @@ void __wrap_C3D_FrameEnd(u8 flags) {
     g.batches = 0;
     g.dropped = 0;
     g.pipelineBound = false;
+    g.current = NULL;
 }

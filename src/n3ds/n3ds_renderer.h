@@ -78,6 +78,7 @@ void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDep
 bool N3DSRenderer_stereoEnabled(void);
 void N3DSRenderer_stereoSetEnabled(bool enabled);
 void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
+void N3DSRenderer_stereoSetList(bool on);  // the right eye from the drawing list (on by default)
 // The top screen's overlays (the pause screen's frozen frame, the FPS counter, ...) in 3D: draw them again between
 // these when begin says so. frozen: the frozen frame is shown.
 bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);

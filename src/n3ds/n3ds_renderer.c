@@ -566,6 +566,8 @@ typedef struct {
     // Stereoscopic 3D: horizontal offset (target pixels) added to what is drawn now (a far layer, for one eye), and the
     // top screen's right-eye target.
     float stereoShiftX;
+    // 3D from the drawing list: culling keeps this many target pixels more on each side (the eyes' shift).
+    float cullPad;
     C3D_RenderTarget* topTargetRight;
 } N3DSRenderer;
 
@@ -965,7 +967,8 @@ static bool N3DSRenderer_isScreenRectOffscreen(const N3DSRenderer* renderer, flo
     float targetW = 0.0f;
     float targetH = 0.0f;
     N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
-    return x >= targetW || y >= targetH || (x + w) <= 0.0f || (y + h) <= 0.0f;
+    float pad = renderer->cullPad;
+    return x >= targetW + pad || y >= targetH || (x + w) <= -pad || (y + h) <= 0.0f;
 }
 
 static bool N3DSRenderer_isScreenRotatedRectOffscreen(const N3DSRenderer* renderer, float x, float y, float w, float h, float angleDeg) {
@@ -991,8 +994,9 @@ static bool N3DSRenderer_isScreenRotatedRectOffscreen(const N3DSRenderer* render
     float targetW = 0.0f;
     float targetH = 0.0f;
     N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
-    return (centerX - radius) >= targetW || (centerY - radius) >= targetH ||
-        (centerX + radius) <= 0.0f || (centerY + radius) <= 0.0f;
+    float pad = renderer->cullPad;
+    return (centerX - radius) >= targetW + pad || (centerY - radius) >= targetH ||
+        (centerX + radius) <= -pad || (centerY + radius) <= 0.0f;
 }
 
 static void N3DSRenderer_freeDirectTextureAsset(N3DSDirectTextureAsset* asset, N3DSRenderer* renderer) {
@@ -4814,7 +4818,7 @@ static void N3DSRenderer_getVisibleRoomRect(N3DSRenderer* renderer, float* left,
     float oy = renderer->frameOffsetY + renderer->portOffsetY;
     float sx = renderer->viewScaleX != 0.0f ? renderer->viewScaleX : 1.0f;
     float sy = renderer->viewScaleY != 0.0f ? renderer->viewScaleY : 1.0f;
-    float lx0 = (float) renderer->viewX + (0.0f - ox) / sx, lx1 = (float) renderer->viewX + (targetW - ox) / sx;
+    float lx0 = (float) renderer->viewX + (-renderer->cullPad - ox) / sx, lx1 = (float) renderer->viewX + (targetW + renderer->cullPad - ox) / sx;
     float ly0 = (float) renderer->viewY + (0.0f - oy) / sy, ly1 = (float) renderer->viewY + (targetH - oy) / sy;
     *left = lx0 < lx1 ? lx0 : lx1;
     *right = lx0 < lx1 ? lx1 : lx0;
@@ -6005,6 +6009,7 @@ static N3DSSurface* N3DSRenderer_getSurface(N3DSRenderer* renderer, int32_t surf
 // citro3d panics on C3D_RenderTargetDelete inside a frame, and GML frees surfaces from any event: targets and
 // textures are queued here and deleted between frames, two frames later (the GPU may still be reading them).
 static void N3DSRenderer_releaseSurfaceTexture(N3DSRenderer* renderer, N3DSSurface* surface) {
+    N3DSGfx_submit(); // while the surface still says which right-eye copy goes with it
     N3DSRenderer_flushC2DQueue(renderer);
     N3DSStereo_releaseRight(renderer, surface);
     if (surface->target == NULL && surface->texture.data == NULL) return;

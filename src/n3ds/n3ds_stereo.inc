@@ -145,6 +145,8 @@ static struct {
     int32_t activeSplit; // -1: none
     bool viewSplitTried; // this view has had its split (or its chance at one)
     bool splitEnabled;   // cheats.ini stereo_split
+    bool useList;        // cheats.ini stereo_list: the right eye is the drawing list written out again (n3ds_gfx.c)
+    bool listFrame;      // this frame is drawn that way
     N3DSStereoZombie* zombies; // stb_ds array: surfaces freed this frame, freed for good after the right eye
     // Statistics of the last frame in 3D (debug monitor): how the split went, calls recorded and played back.
     const char* splitReason;
@@ -167,6 +169,7 @@ static struct {
     .viewTarget = INT32_MIN,
     .activeSplit = -1,
     .splitEnabled = true,
+    .useList = true,
 };
 
 static void N3DSStereo_captureState(const N3DSRenderer* renderer, N3DSStereoState* state) {
@@ -415,7 +418,14 @@ static void N3DSStereo_releaseAllRight(N3DSRenderer* renderer) {
 
 static void N3DSStereo_invalidateSurface(Renderer* base, int32_t surfaceID) {
     N3DSSurface* surface = N3DSRenderer_getSurface((N3DSRenderer*) base, surfaceID);
-    if (surface != NULL) surface->rightValid = false;
+    if (surface == NULL) return;
+    if (gStereo.useList) {
+        // Its pixels are about to be replaced by ones both eyes share.
+        N3DSGfx_submit();
+        N3DSStereo_releaseRight((N3DSRenderer*) base, surface);
+    } else {
+        surface->rightValid = false;
+    }
 }
 
 // Gives a surface its right-eye texture if it has none (from the surface pool first: freed textures of that size wait
@@ -498,6 +508,7 @@ static void N3DSStereo_gpuCopy(N3DSRenderer* renderer, C3D_Tex* source, C3D_Rend
 // A surface is about to be drawn into. Recording: it gets its right-eye copy (as it is now) if it has none that is up to
 // date. Not recording: drawing goes to the left copy only, so the right one is out of date.
 static void N3DSStereo_onBindSurface(N3DSRenderer* renderer, N3DSSurface* surface) {
+    if (gStereo.useList) return; // copies are made as the list is written out (N3DSEye_makeTarget)
     if (gStereo.replaying || gStereo.quietBind) return;
     if (!gStereo.recording) {
         surface->rightValid = false;
@@ -645,7 +656,16 @@ static void N3DSStereo_frameOpened(void) {
     gStereo.splitDetail[0] = '\0';
     gStereo.viewDrawsBeforeSplit = 0;
     gStereo.flatSurfaces = 0;
-    gStereo.recording = renderer != NULL && gStereo.wanted && renderer->topTargetRight != NULL;
+    bool in3d = renderer != NULL && gStereo.wanted && renderer->topTargetRight != NULL;
+    gStereo.listFrame = gStereo.useList && in3d;
+    N3DSGfx_setMirror(gStereo.listFrame);
+    if (renderer != NULL) {
+        memset(renderer->tileCullKey, 0xFF, sizeof(renderer->tileCullKey)); // the culling margin may have changed
+        renderer->cullPad = gStereo.listFrame ? gStereo.maxShift + 1.0f : 0.0f;
+        // Without 3D nothing keeps the right-eye copies up to date.
+        if (gStereo.useList && !in3d) N3DSStereo_releaseAllRight(renderer);
+    }
+    gStereo.recording = !gStereo.useList && in3d;
     if (gStereo.recording) {
         N3DSStereo_upgradeRight(renderer);
         N3DSStereo_captureState(renderer, &gStereo.startState);
@@ -1005,7 +1025,13 @@ void N3DSRenderer_stereoPrepare(Renderer* base, bool gameOnTop) {
     // The frame may already be open with this frame's wish unknown (leaving the pause screen: the room restore of the
     // frame before touches the renderer, which opens the next frame, recorded as flat since 3D wasn't wanted yet).
     // Nothing is drawn yet, so the recording starts now.
-    if (gStereo.wanted && !gStereo.recording && renderer != NULL && renderer->topTargetRight != NULL &&
+    if (gStereo.useList && gStereo.wanted && !gStereo.listFrame && renderer != NULL && renderer->topTargetRight != NULL &&
+        N3DSRenderer_frameIsOpen()) {
+        gStereo.listFrame = true;
+        N3DSGfx_setMirror(true);
+        renderer->cullPad = gStereo.maxShift + 1.0f;
+    }
+    if (!gStereo.useList && gStereo.wanted && !gStereo.recording && renderer != NULL && renderer->topTargetRight != NULL &&
         N3DSRenderer_frameIsOpen() && arrlenu(gStereo.records) == 0) {
         gStereo.recording = true;
         N3DSStereo_captureState(renderer, &gStereo.startState);
@@ -1152,9 +1178,73 @@ static bool N3DSStereo_findDependent(N3DSRenderer* renderer) {
     return true;
 }
 
+// ---[ The right eye from the drawing list (n3ds_gfx.c) ]---
+
+int N3DSEye_shift(void) {
+    float factor = N3DSStereo_factor(gStereo.renderer);
+    return factor > 0.0f ? (int) floorf(gStereo.shift * factor + 0.5f) : 0;
+}
+
+static N3DSSurface* N3DSEye_surface(const C3D_RenderTarget* left) {
+    N3DSRenderer* renderer = gStereo.renderer;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+        if (renderer->surfaces[i].exists && renderer->surfaces[i].target == left) return &renderer->surfaces[i];
+    }
+    return NULL;
+}
+
+C3D_RenderTarget* N3DSEye_target(const C3D_RenderTarget* left) {
+    if (left == gStereo.renderer->topTarget) return gStereo.renderer->topTargetRight;
+    N3DSSurface* surface = N3DSEye_surface(left);
+    return surface != NULL && surface->rightValid ? surface->rightTarget : NULL;
+}
+
+C3D_RenderTarget* N3DSEye_makeTarget(const C3D_RenderTarget* left, const C3D_Tex** copyFrom) {
+    N3DSRenderer* renderer = gStereo.renderer;
+    N3DSSurface* surface = N3DSEye_surface(left);
+    if (surface == NULL || surface->texture.data == NULL) return NULL;
+    if (surface->rightTarget != NULL && (surface->rightTexture.width != surface->texture.width ||
+            surface->rightTexture.height != surface->texture.height)) {
+        N3DSStereo_releaseRight(renderer, surface);
+    }
+    if (!N3DSStereo_allocRight(renderer, surface)) return NULL;
+    surface->rightValid = true;
+    *copyFrom = &surface->texture;
+    return surface->rightTarget;
+}
+
+bool N3DSEye_drop(const C3D_RenderTarget* left) {
+    N3DSSurface* surface = N3DSEye_surface(left);
+    if (surface == NULL) return false;
+    N3DSStereo_releaseRight(gStereo.renderer, surface);
+    return true;
+}
+
+bool N3DSEye_texture(const void* leftData, C3D_Tex* right) {
+    N3DSRenderer* renderer = gStereo.renderer;
+    for (ptrdiff_t i = 0; i < arrlen(renderer->surfaces); i++) {
+        const N3DSSurface* surface = &renderer->surfaces[i];
+        if (!surface->exists || !surface->rightValid || surface->texture.data != leftData) continue;
+        *right = surface->rightTexture;
+        return true;
+    }
+    return false;
+}
+
+void N3DSRenderer_stereoSetList(bool on) {
+    gStereo.useList = on;
+}
+
 // After the GUI, before the overlays: plays the frame back for the right eye. Returns whether the frame is in 3D.
 bool N3DSRenderer_stereoFinish(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
+    if (gStereo.useList) {
+        // What follows (the overlays) is drawn for each eye on its own.
+        N3DSGfx_submit();
+        N3DSGfx_setMirror(false);
+        N3DSStereo_setShown(gStereo.wanted && (gStereo.listFrame || gStereo.shownLastFrame));
+        return gStereo.wanted && gStereo.listFrame;
+    }
     if (gStereo.activeSplit >= 0) N3DSStereo_endSplit(renderer, arrlenu(gStereo.records));
     bool recorded = gStereo.recording;
     gStereo.recording = false;

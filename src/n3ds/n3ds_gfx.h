@@ -52,3 +52,23 @@ typedef struct {
 N3DSGfxStats N3DSGfx_stats(void);
 
 #endif
+
+// ===[ 3D: the list drawn twice ]===
+//
+// While mirroring, what is drawn into a target that differs between the eyes is written out a second time into the
+// right eye's target: far layers moved by their shift, and surfaces that have a right-eye copy read from that copy.
+// The CPU records the frame once.
+void N3DSGfx_setMirror(bool on);
+bool N3DSGfx_mirroring(void);
+
+// The renderer's side (n3ds_stereo.inc).
+// Pixels the draw recorded now is moved by: left for the left eye, right for the right eye. 0: on the screen.
+int N3DSEye_shift(void);
+// The right eye's target for a left one, if it has one.
+C3D_RenderTarget* N3DSEye_target(const C3D_RenderTarget* left);
+// Makes one. copyFrom: set to the texture it has to start as a copy of. NULL: no VRAM (or no such surface).
+C3D_RenderTarget* N3DSEye_makeTarget(const C3D_RenderTarget* left, const C3D_Tex** copyFrom);
+// Gives it up (the surface's contents are the same for both eyes again). False: it is kept (the screen's).
+bool N3DSEye_drop(const C3D_RenderTarget* left);
+// The right eye's texture to read instead of the one with these pixels. False: both eyes read the same.
+bool N3DSEye_texture(const void* leftData, C3D_Tex* right);
