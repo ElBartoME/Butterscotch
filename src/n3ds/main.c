@@ -13,6 +13,7 @@
 #include "../input_recording.h"
 #include "../overlay_file_system.h"
 #include "n3ds_audio_system.h"
+#include "n3ds_gfx.h"
 #include "n3ds_cached_file_system.h"
 #include "n3ds_input.h"
 #include "n3ds_am2r.h"
@@ -22,6 +23,7 @@
 #include "n3ds_pause.h"
 #include "n3ds_platform_config.h"
 #include "n3ds_prof.h"
+#include "n3ds_gfx.h"
 #include "n3ds_renderer.h"
 #include "n3ds_screen.h"
 #include "n3ds_unimpl.h"
@@ -43,7 +45,7 @@
 #define N3DS_BOOT_LOG_LINE_CHARS 88
 #define N3DS_TOTAL_VRAM_BYTES (6u * 1024u * 1024u)
 // citro2d drops draws past this many objects per frame; AM2R rooms can draw a few thousand tiles.
-#define N3DS_C2D_MAX_OBJECTS 16384
+#define N3DS_C2D_MAX_OBJECTS 2048 // text only: the game's drawing is n3ds_gfx.c's
 #define N3DS_TOP_SCREEN_W 400
 #define N3DS_TOP_SCREEN_H 240
 #define N3DS_MIN_APP_MEMORY_BYTES (96u * 1024u * 1024u)
@@ -727,6 +729,7 @@ int main(int argc, char** argv) {
     bool citroReady = false;
     if (C3D_Init(0x80000) && C2D_Init(N3DS_C2D_MAX_OBJECTS)) {
         C2D_Prepare();
+        N3DSGfx_init();
         citroReady = true;
     } else {
         C2D_Fini();

@@ -1,0 +1,500 @@
+#include "n3ds_gfx.h"
+
+#include <3ds.h>
+#include <citro3d.h>
+#include <math.h>
+#include <string.h>
+#include <tex3ds.h>
+
+#include "gfx_shbin.h"
+#include "../log.h"
+
+// Vertices per frame: 4 per quad, 80 bytes a quad, two buffers (2 MB of linear memory). No VRAM.
+#define GFX_MAX_QUADS 12288u
+#define GFX_MAX_COMMANDS 4096u
+// GPU command words left free while the list is written out: running out of the buffer is a panic in libctru.
+#define GFX_CMDBUF_RESERVE_WORDS 0x1000u
+
+_Static_assert(GFX_MAX_QUADS * 4u <= 65536u, "quad indices are 16 bits");
+
+typedef struct {
+    float x, y;
+    float u, v;
+    u32 color;
+} GfxVertex;
+
+enum { GFX_CMD_TARGET, GFX_CMD_CLEAR, GFX_CMD_DRAW };
+
+// Everything a draw depends on besides its vertices. Compared as bytes: always memset before filling.
+typedef struct {
+    C3D_Tex tex; // a copy: the surface's struct may change (or swap eyes) before the list is submitted
+    u16 sceneW, sceneH;
+    u32 scissor[4]; // left, top, right, bottom
+    u8 scissorMode;
+    u8 tilt;
+    u8 textured;
+    u8 blendColorEq, blendAlphaEq, blendSrc, blendDst, blendSrcAlpha, blendDstAlpha;
+    u8 alphaTest, alphaFunc, alphaRef;
+} GfxState;
+
+typedef struct {
+    u8 type;
+    C3D_RenderTarget* target;
+    u32 clearColor;
+    u32 firstQuad, quadCount;
+    GfxState state;
+} GfxCommand;
+
+void __real_C2D_Flush(void);
+void __real_C2D_SceneSize(u32 width, u32 height, bool tilt);
+void __real_C2D_TargetClear(C3D_RenderTarget* target, u32 color);
+bool __real_C3D_FrameDrawOn(C3D_RenderTarget* target);
+void __real_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr,
+    GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha);
+void __real_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref);
+void __real_C3D_SetScissor(GPU_SCISSORMODE mode, u32 left, u32 top, u32 right, u32 bottom);
+void __real_C3D_FrameSplit(u8 flags);
+void __real_C3D_FrameEnd(u8 flags);
+void __real_C3D_FrameBufClear(C3D_FrameBuf* frameBuf, C3D_ClearBits clearBits, u32 clearColor, u32 clearDepth);
+void __real_C3D_SyncDisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags);
+void __real_C3D_SyncTextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 size, u32 flags);
+void __real_C3D_SyncMemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
+    u16 control1);
+
+static struct {
+    bool ready;
+    DVLB_s* shader;
+    shaderProgram_s program;
+    int uProj;
+    GfxVertex* vertices[2];
+    u16* indices;
+    u32 buffer;    // the one being filled
+    u32 quads;     // in it
+    u32 flushed;   // of them, written back from the CPU cache
+    GfxCommand commands[GFX_MAX_COMMANDS];
+    u32 commandCount;
+    u32 batches, dropped;
+    GfxState state; // what the next draw gets
+    // What the GPU has been told, while pipelineBound.
+    bool pipelineBound;
+    bool stateEmitted;
+    GfxState emitted;
+    C3D_Mtx projection;
+    // citro3d keeps the pointer it is given, so the bound texture cannot live in the command list; two in turn, so
+    // that each bind hands it another one.
+    C3D_Tex boundTex[2];
+    u32 boundIndex;
+    N3DSGfxStats stats;
+} g;
+
+bool N3DSGfx_init(void) {
+    if (g.ready) return true;
+    g.vertices[0] = linearAlloc(GFX_MAX_QUADS * 4u * sizeof(GfxVertex));
+    g.vertices[1] = linearAlloc(GFX_MAX_QUADS * 4u * sizeof(GfxVertex));
+    g.indices = linearAlloc(GFX_MAX_QUADS * 6u * sizeof(u16));
+    g.shader = DVLB_ParseFile((u32*) gfx_shbin, gfx_shbin_size);
+    if (g.vertices[0] == NULL || g.vertices[1] == NULL || g.indices == NULL || g.shader == NULL) {
+        logError("N3DS gfx: no linear memory for the vertex buffers: drawing stays citro2d's\n");
+        if (g.vertices[0] != NULL) linearFree(g.vertices[0]);
+        if (g.vertices[1] != NULL) linearFree(g.vertices[1]);
+        if (g.indices != NULL) linearFree(g.indices);
+        return false;
+    }
+    for (u32 q = 0; q < GFX_MAX_QUADS; q++) {
+        u16* i = &g.indices[q * 6u];
+        u16 v = (u16) (q * 4u);
+        // Vertices top left, top right, bottom left, bottom right.
+        i[0] = v; i[1] = v + 2; i[2] = v + 1;
+        i[3] = v + 1; i[4] = v + 2; i[5] = v + 3;
+    }
+    GSPGPU_FlushDataCache(g.indices, GFX_MAX_QUADS * 6u * sizeof(u16));
+    shaderProgramInit(&g.program);
+    shaderProgramSetVsh(&g.program, &g.shader->DVLE[0]);
+    g.uProj = shaderInstanceGetUniformLocation(g.program.vertexShader, "projMtx");
+
+    g.state.blendColorEq = g.state.blendAlphaEq = GPU_BLEND_ADD;
+    g.state.blendSrc = g.state.blendSrcAlpha = GPU_SRC_ALPHA;
+    g.state.blendDst = g.state.blendDstAlpha = GPU_ONE_MINUS_SRC_ALPHA;
+    g.state.alphaFunc = GPU_ALWAYS;
+    g.ready = true;
+    return true;
+}
+
+N3DSGfxStats N3DSGfx_stats(void) {
+    return g.stats;
+}
+
+// ===[ Recording ]===
+
+static GfxCommand* gfxPush(u8 type) {
+    if (g.commandCount == GFX_MAX_COMMANDS) {
+        // A full list goes to the GPU's command buffer now; the vertices stay where they are.
+        N3DSGfx_submit();
+    }
+    GfxCommand* command = &g.commands[g.commandCount++];
+    command->type = type;
+    return command;
+}
+
+// Room for one quad in the batch of the current state and this texture (NULL: vertex colours only).
+static GfxVertex* gfxQuad(const C3D_Tex* tex) {
+    if (g.quads == GFX_MAX_QUADS) {
+        g.dropped++;
+        return NULL;
+    }
+    g.state.textured = tex != NULL;
+    if (tex != NULL) g.state.tex = *tex;
+    else memset(&g.state.tex, 0, sizeof(g.state.tex));
+
+    GfxCommand* last = g.commandCount > 0 ? &g.commands[g.commandCount - 1u] : NULL;
+    if (last == NULL || last->type != GFX_CMD_DRAW || last->firstQuad + last->quadCount != g.quads ||
+        memcmp(&last->state, &g.state, sizeof(g.state)) != 0) {
+        last = gfxPush(GFX_CMD_DRAW);
+        memcpy(&last->state, &g.state, sizeof(g.state));
+        last->firstQuad = g.quads;
+        last->quadCount = 0;
+    }
+    last->quadCount++;
+    GfxVertex* v = &g.vertices[g.buffer][g.quads * 4u];
+    g.quads++;
+    return v;
+}
+
+static inline void gfxVertex(GfxVertex* v, float x, float y, float u, float t, u32 color) {
+    v->x = x;
+    v->y = y;
+    v->u = u;
+    v->v = t;
+    v->color = color;
+}
+
+bool N3DSGfx_frameDrawOn(C3D_RenderTarget* target) {
+    if (!g.ready) return __real_C3D_FrameDrawOn(target);
+    if (target == NULL) return false;
+    GfxCommand* command = gfxPush(GFX_CMD_TARGET);
+    command->target = target;
+    // As citro3d: a new target is drawn everywhere.
+    g.state.scissorMode = GPU_SCISSOR_DISABLE;
+    memset(g.state.scissor, 0, sizeof(g.state.scissor));
+    return true;
+}
+
+void N3DSGfx_sceneSize(uint32_t width, uint32_t height, bool tilt) {
+    __real_C2D_SceneSize(width, height, tilt); // for what citro2d still draws itself
+    if (!g.ready) return;
+    g.state.sceneW = (u16) (tilt ? height : width);
+    g.state.sceneH = (u16) (tilt ? width : height);
+    g.state.tilt = tilt;
+}
+
+void N3DSGfx_targetClear(C3D_RenderTarget* target, uint32_t color) {
+    if (!g.ready) {
+        __real_C2D_TargetClear(target, color);
+        return;
+    }
+    GfxCommand* command = gfxPush(GFX_CMD_CLEAR);
+    command->target = target;
+    command->clearColor = color;
+}
+
+void N3DSGfx_alphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr,
+    GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha) {
+    if (!g.ready) {
+        __real_C3D_AlphaBlend(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
+        return;
+    }
+    g.state.blendColorEq = (u8) colorEq;
+    g.state.blendAlphaEq = (u8) alphaEq;
+    g.state.blendSrc = (u8) srcClr;
+    g.state.blendDst = (u8) dstClr;
+    g.state.blendSrcAlpha = (u8) srcAlpha;
+    g.state.blendDstAlpha = (u8) dstAlpha;
+}
+
+void N3DSGfx_alphaTest(bool enable, GPU_TESTFUNC function, int ref) {
+    if (!g.ready) {
+        __real_C3D_AlphaTest(enable, function, ref);
+        return;
+    }
+    g.state.alphaTest = enable;
+    g.state.alphaFunc = (u8) function;
+    g.state.alphaRef = (u8) ref;
+}
+
+// White, with the tint's colour mixed in by its strength; the tint's alpha always counts (C2D_TintMult).
+static u32 gfxTint(const C2D_ImageTint* tint, int corner) {
+    if (tint == NULL) return 0xFFFFFFFFu;
+    u32 color = tint->corners[corner].color;
+    float blend = tint->corners[corner].blend;
+    if (blend >= 1.0f) return color;
+    u32 out = color & 0xFF000000u;
+    for (int shift = 0; shift < 24; shift += 8) {
+        float channel = (float) ((color >> shift) & 0xFFu);
+        out |= (u32) (255.0f + (channel - 255.0f) * (blend > 0.0f ? blend : 0.0f) + 0.5f) << shift;
+    }
+    return out;
+}
+
+bool N3DSGfx_drawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint) {
+    bool __real_C2D_DrawImage(C2D_Image, const C2D_DrawParams*, const C2D_ImageTint*);
+    if (!g.ready) return __real_C2D_DrawImage(img, params, tint);
+    GfxVertex* v = gfxQuad(img.tex);
+    if (v == NULL) return false;
+
+    // From -center, |w| x |h|, turned by the angle about pos, then moved to pos.
+    float x0 = -params->center.x, y0 = -params->center.y;
+    float x1 = x0 + fabsf(params->pos.w), y1 = y0 + fabsf(params->pos.h);
+    float px[4] = { x0, x1, x0, x1 };
+    float py[4] = { y0, y0, y1, y1 };
+    if (params->angle != 0.0f) {
+        float s = sinf(params->angle), c = cosf(params->angle);
+        for (int i = 0; i < 4; i++) {
+            float x = px[i], y = py[i];
+            px[i] = x * c - y * s;
+            py[i] = y * c + x * s;
+        }
+    }
+
+    float tu[4], tv[4];
+    Tex3DS_SubTextureTopLeft(img.subtex, &tu[0], &tv[0]);
+    Tex3DS_SubTextureTopRight(img.subtex, &tu[1], &tv[1]);
+    Tex3DS_SubTextureBottomLeft(img.subtex, &tu[2], &tv[2]);
+    Tex3DS_SubTextureBottomRight(img.subtex, &tu[3], &tv[3]);
+    // A negative size flips the picture inside the same rectangle.
+    int flip = (params->pos.w < 0.0f ? 1 : 0) | (params->pos.h < 0.0f ? 2 : 0);
+
+    for (int i = 0; i < 4; i++) {
+        gfxVertex(&v[i], px[i] + params->pos.x, py[i] + params->pos.y, tu[i ^ flip], tv[i ^ flip], gfxTint(tint, i));
+    }
+    return true;
+}
+
+bool N3DSGfx_drawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
+    bool __real_C2D_DrawRectangle(float, float, float, float, float, u32, u32, u32, u32);
+    if (!g.ready) return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
+    GfxVertex* v = gfxQuad(NULL);
+    if (v == NULL) return false;
+    gfxVertex(&v[0], x, y, 0.0f, 0.0f, clr0);
+    gfxVertex(&v[1], x + w, y, 0.0f, 0.0f, clr1);
+    gfxVertex(&v[2], x, y + h, 0.0f, 0.0f, clr2);
+    gfxVertex(&v[3], x + w, y + h, 0.0f, 0.0f, clr3);
+    return true;
+}
+
+bool N3DSGfx_drawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2,
+    float depth) {
+    bool __real_C2D_DrawTriangle(float, float, u32, float, float, u32, float, float, u32, float);
+    if (!g.ready) return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
+    GfxVertex* v = gfxQuad(NULL);
+    if (v == NULL) return false;
+    // The quad's second triangle has two corners in one place: nothing.
+    gfxVertex(&v[0], x0, y0, 0.0f, 0.0f, clr0);
+    gfxVertex(&v[1], x1, y1, 0.0f, 0.0f, clr1);
+    gfxVertex(&v[2], x2, y2, 0.0f, 0.0f, clr2);
+    gfxVertex(&v[3], x2, y2, 0.0f, 0.0f, clr2);
+    return true;
+}
+
+bool N3DSGfx_drawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float thickness, float depth) {
+    bool __real_C2D_DrawLine(float, float, u32, float, float, u32, float, float);
+    if (!g.ready) return __real_C2D_DrawLine(x0, y0, clr0, x1, y1, clr1, thickness, depth);
+    float dx = x1 - x0, dy = y1 - y0, length = sqrtf(dx * dx + dy * dy);
+    if (!(length > 0.0f)) return true;
+    float ux = -dy / length * thickness * 0.5f, uy = dx / length * thickness * 0.5f;
+    GfxVertex* v = gfxQuad(NULL);
+    if (v == NULL) return false;
+    gfxVertex(&v[0], x0 - ux, y0 - uy, 0.0f, 0.0f, clr0);
+    gfxVertex(&v[1], x1 - ux, y1 - uy, 0.0f, 0.0f, clr1);
+    gfxVertex(&v[2], x0 + ux, y0 + uy, 0.0f, 0.0f, clr0);
+    gfxVertex(&v[3], x1 + ux, y1 + uy, 0.0f, 0.0f, clr1);
+    return true;
+}
+
+// ===[ Submitting ]===
+
+static void gfxBindPipeline(void) {
+    if (g.pipelineBound) return;
+    C3D_BindProgram(&g.program);
+    C3D_AttrInfo* attributes = C3D_GetAttrInfo();
+    AttrInfo_Init(attributes);
+    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 2);         // position
+    AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 2);         // texture coordinates
+    AttrInfo_AddLoader(attributes, 2, GPU_UNSIGNED_BYTE, 4); // colour
+    C3D_BufInfo* buffers = C3D_GetBufInfo();
+    BufInfo_Init(buffers);
+    BufInfo_Add(buffers, g.vertices[g.buffer], sizeof(GfxVertex), 3, 0x210);
+    for (int i = 1; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_CullFace(GPU_CULL_NONE);
+    g.pipelineBound = true;
+    g.stateEmitted = false;
+}
+
+// Tells the GPU what differs between what it has and this state.
+static void gfxEmitState(const GfxState* state) {
+    gfxBindPipeline();
+    const GfxState* old = &g.emitted;
+    bool all = !g.stateEmitted;
+
+    if (all || state->sceneW != old->sceneW || state->sceneH != old->sceneH || state->tilt != old->tilt) {
+        (state->tilt ? Mtx_OrthoTilt : Mtx_Ortho)(&g.projection, 0.0f, state->sceneW, state->sceneH, 0.0f, 1.0f, -1.0f, true);
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g.uProj, &g.projection);
+    }
+    if (all || state->textured != old->textured) {
+        C3D_TexEnv* env = C3D_GetTexEnv(0);
+        C3D_TexEnvInit(env);
+        if (state->textured) {
+            C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
+            C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+        } else {
+            C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR, 0, 0);
+            C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+        }
+    }
+    if (state->textured && (all || !old->textured || memcmp(&state->tex, &old->tex, sizeof(state->tex)) != 0)) {
+        g.boundIndex ^= 1u;
+        g.boundTex[g.boundIndex] = state->tex;
+        C3D_TexBind(0, &g.boundTex[g.boundIndex]);
+    }
+    if (all || state->blendColorEq != old->blendColorEq || state->blendAlphaEq != old->blendAlphaEq ||
+        state->blendSrc != old->blendSrc || state->blendDst != old->blendDst ||
+        state->blendSrcAlpha != old->blendSrcAlpha || state->blendDstAlpha != old->blendDstAlpha) {
+        __real_C3D_AlphaBlend(state->blendColorEq, state->blendAlphaEq, state->blendSrc, state->blendDst,
+            state->blendSrcAlpha, state->blendDstAlpha);
+    }
+    if (all || state->alphaTest != old->alphaTest || state->alphaFunc != old->alphaFunc || state->alphaRef != old->alphaRef) {
+        __real_C3D_AlphaTest(state->alphaTest, state->alphaFunc, state->alphaRef);
+    }
+    if (all || state->scissorMode != old->scissorMode || memcmp(state->scissor, old->scissor, sizeof(state->scissor)) != 0) {
+        __real_C3D_SetScissor(state->scissorMode, state->scissor[0], state->scissor[1], state->scissor[2], state->scissor[3]);
+    }
+    g.emitted = *state;
+    g.stateEmitted = true;
+}
+
+static bool gfxHasCommandRoom(void) {
+    u32 size = 0, offset = 0;
+    GPUCMD_GetBuffer(NULL, &size, &offset);
+    return size == 0 || offset + GFX_CMDBUF_RESERVE_WORDS < size;
+}
+
+static void gfxFlushVertices(void) {
+    if (g.quads == g.flushed) return;
+    GSPGPU_FlushDataCache(&g.vertices[g.buffer][g.flushed * 4u], (g.quads - g.flushed) * 4u * sizeof(GfxVertex));
+    g.flushed = g.quads;
+}
+
+void N3DSGfx_submit(void) {
+    if (!g.ready || g.commandCount == 0) return;
+    gfxFlushVertices();
+    u32 count = g.commandCount;
+    g.commandCount = 0;
+    for (u32 i = 0; i < count; i++) {
+        const GfxCommand* command = &g.commands[i];
+        switch (command->type) {
+            case GFX_CMD_TARGET:
+                __real_C3D_FrameDrawOn(command->target);
+                g.stateEmitted = false; // the viewport and scissor are the new target's
+                break;
+            case GFX_CMD_CLEAR:
+                // After what was drawn before it: the fill follows the split.
+                __real_C3D_FrameSplit(0);
+                __real_C3D_FrameBufClear(&command->target->frameBuf, C3D_CLEAR_ALL,
+                    __builtin_bswap32(command->clearColor), 0);
+                break;
+            default:
+                if (!gfxHasCommandRoom()) {
+                    g.dropped += command->quadCount;
+                    break;
+                }
+                gfxEmitState(&command->state);
+                C3D_DrawElements(GPU_TRIANGLES, (int) (command->quadCount * 6u), C3D_UNSIGNED_SHORT,
+                    &g.indices[command->firstQuad * 6u]);
+                g.batches++;
+                break;
+        }
+    }
+}
+
+void N3DSGfx_beginCitro2d(void) {
+    if (!g.ready) return;
+    N3DSGfx_submit();
+    gfxEmitState(&g.state); // blend, alpha test and scissor as last set
+    C2D_Prepare();
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR); // the screens have no depth buffer
+    __real_C2D_SceneSize(g.state.tilt ? g.state.sceneH : g.state.sceneW, g.state.tilt ? g.state.sceneW : g.state.sceneH,
+        g.state.tilt);
+}
+
+void N3DSGfx_endCitro2d(void) {
+    if (!g.ready) return;
+    __real_C2D_Flush();
+    g.pipelineBound = false;
+}
+
+// ===[ Wrapped calls (the others are hooked in n3ds_renderer.c) ]===
+
+// State is recorded with each draw: there is nothing to flush before changing it.
+void __wrap_C2D_Flush(void) {
+    if (!g.ready) __real_C2D_Flush();
+}
+
+void __wrap_C3D_SetScissor(GPU_SCISSORMODE mode, u32 left, u32 top, u32 right, u32 bottom) {
+    if (!g.ready) {
+        __real_C3D_SetScissor(mode, left, top, right, bottom);
+        return;
+    }
+    g.state.scissorMode = (u8) mode;
+    g.state.scissor[0] = left;
+    g.state.scissor[1] = top;
+    g.state.scissor[2] = right;
+    g.state.scissor[3] = bottom;
+}
+
+void __wrap_C3D_FrameSplit(u8 flags) {
+    N3DSGfx_submit();
+    __real_C3D_FrameSplit(flags);
+}
+
+// citro3d's own GX work splits the command list itself, out of the wrap's reach: what was recorded before it goes first.
+void __wrap_C3D_FrameBufClear(C3D_FrameBuf* frameBuf, C3D_ClearBits clearBits, u32 clearColor, u32 clearDepth) {
+    N3DSGfx_submit();
+    __real_C3D_FrameBufClear(frameBuf, clearBits, clearColor, clearDepth);
+}
+
+void __wrap_C3D_SyncDisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags) {
+    N3DSGfx_submit();
+    __real_C3D_SyncDisplayTransfer(inadr, indim, outadr, outdim, flags);
+}
+
+void __wrap_C3D_SyncTextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 size, u32 flags) {
+    N3DSGfx_submit();
+    __real_C3D_SyncTextureCopy(inadr, indim, outadr, outdim, size, flags);
+}
+
+void __wrap_C3D_SyncMemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
+    u16 control1) {
+    N3DSGfx_submit();
+    __real_C3D_SyncMemoryFill(buf0a, buf0v, buf0e, control0, buf1a, buf1v, buf1e, control1);
+}
+
+void __wrap_C3D_FrameEnd(u8 flags) {
+    N3DSGfx_submit();
+    __real_C3D_FrameEnd(flags);
+    if (!g.ready) return;
+    g.stats.quads = g.quads;
+    g.stats.batches = g.batches;
+    g.stats.dropped = g.dropped;
+    if (g.dropped > 0) {
+        static u32 logged = 0;
+        if (logged++ < 8u) logWarn("N3DS gfx: %lu quads were not drawn: over the %u a frame holds, or no GPU command room\n",
+            (unsigned long) g.dropped, (unsigned) GFX_MAX_QUADS);
+    }
+    // The GPU reads this buffer until the next frame but one begins.
+    g.buffer ^= 1u;
+    g.quads = 0;
+    g.flushed = 0;
+    g.batches = 0;
+    g.dropped = 0;
+    g.pipelineBound = false;
+}
