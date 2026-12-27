@@ -551,7 +551,7 @@ static bool native_oLightEngine_Other_11(MAYBE_UNUSED Runner* runner, Instance* 
     callVoid(N.surfaceResetTarget, NULL, 0);
     gLightMs += (double) (svcGetSystemTick() - lightStart) * 1000.0 / (double) SYSCLOCK_ARM11;
     if (++gLightMaps == LIGHT_STATS_FRAMES) {
-        logInfo("Light map: %.2f ms, %.1f quads (+%.1f skipped outside the surface) per map, last %u maps\n",
+        logStat("Light map: %.2f ms, %.1f quads (+%.1f skipped outside the surface) per map, last %u maps\n",
             gLightMs / gLightMaps, (double) gLightQuads / gLightMaps, (double) gLightSkipped / gLightMaps, (unsigned) gLightMaps);
         gLightQuads = gLightSkipped = gLightMaps = 0;
         gLightMs = 0;

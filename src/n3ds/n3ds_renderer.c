@@ -648,8 +648,8 @@ static void N3DSRenderer_logIoStall(const char* what, uint32_t pageIndex, uint32
     double ms = (double) (svcGetSystemTick() - startTick) * 1000.0 / (double) SYSCLOCK_ARM11;
     if (ms < 1.5 || logged >= 400u) return;
     logged++;
-    if (pageIndex == 0xFFFFFFFFu) logInfo("N3DS: IO stall %.1f ms: %s (%lu KB)\n", ms, what, (unsigned long) (bytes / 1024u));
-    else logInfo("N3DS: IO stall %.1f ms: %s, page %lu (%lu KB)\n", ms, what, (unsigned long) pageIndex, (unsigned long) (bytes / 1024u));
+    if (pageIndex == 0xFFFFFFFFu) logStat("N3DS: IO stall %.1f ms: %s (%lu KB)\n", ms, what, (unsigned long) (bytes / 1024u));
+    else logStat("N3DS: IO stall %.1f ms: %s, page %lu (%lu KB)\n", ms, what, (unsigned long) pageIndex, (unsigned long) (bytes / 1024u));
 }
 
 static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, N3DSDirectTextureAsset* asset, const char* relativePath);
@@ -1920,7 +1920,7 @@ static bool N3DSRenderer_evictLRUPageIdle(N3DSRenderer* renderer, uint32_t exclu
 
     if (bestIndex == UINT32_MAX) return false;
 #ifdef N3DS_FRAME_PROFILER
-    logInfo("N3DS: page %lu evicted (frame %lu, last used frame %lu)\n", (unsigned long) bestIndex,
+    logStat("N3DS: page %lu evicted (frame %lu, last used frame %lu)\n", (unsigned long) bestIndex,
         (unsigned long) renderer->frameSequence, (unsigned long) renderer->atlasPages[bestIndex].lastUsedFrame);
 #endif
     N3DSRenderer_unloadPage(renderer, bestIndex);
@@ -2021,7 +2021,7 @@ static bool N3DSRenderer_ensurePageLoaded(N3DSRenderer* renderer, uint32_t pageI
     renderer->residentAtlasVRAMBytes += pageBytes;
     renderer->frameImportEvictions += evictionsForLoad;
 #ifdef N3DS_FRAME_PROFILER
-    logInfo("N3DS: page %lu imported (%lu KB, frame %lu); resident %lu/%lu pages, %lu/%lu KB\n",
+    logStat("N3DS: page %lu imported (%lu KB, frame %lu); resident %lu/%lu pages, %lu/%lu KB\n",
         (unsigned long) pageIndex, (unsigned long) (pageBytes / 1024u), (unsigned long) renderer->frameSequence,
         (unsigned long) renderer->residentAtlasPageCount, (unsigned long) renderer->residentAtlasPageLimit,
         (unsigned long) (renderer->residentAtlasVRAMBytes / 1024u), (unsigned long) (renderer->residentAtlasVRAMLimitBytes / 1024u));
@@ -2235,7 +2235,7 @@ static bool N3DSRenderer_loadDirectTextureAsset(N3DSRenderer* renderer, N3DSDire
     renderer->residentDirectAssetVRAMBytes += vramBytes;
     renderer->frameDirectAssetLoads++;
 #ifdef N3DS_FRAME_PROFILER
-    logInfo("N3DS: sheet %s imported (%lu KB, frame %lu); resident %lu/%lu KB\n", relativePath,
+    logStat("N3DS: sheet %s imported (%lu KB, frame %lu); resident %lu/%lu KB\n", relativePath,
         (unsigned long) (vramBytes / 1024u), (unsigned long) renderer->frameSequence,
         (unsigned long) (renderer->residentDirectAssetVRAMBytes / 1024u), (unsigned long) (renderer->residentDirectAssetVRAMLimitBytes / 1024u));
 #endif
@@ -3318,7 +3318,7 @@ bool N3DSRenderer_isTPAGOpaque(Renderer* base, int32_t tpagIndex) {
         }
         // Trimmed (see-through parts not stored) when the pieces don't add up to the whole.
         if (covered != (uint32_t) item->width * item->height) {
-            logInfo("N3DS: image %ld: %lu of %ux%u pixels stored, in %u pieces\n", (long) tpagIndex, (unsigned long) covered,
+            logStat("N3DS: image %ld: %lu of %ux%u pixels stored, in %u pieces\n", (long) tpagIndex, (unsigned long) covered,
                 (unsigned) item->width, (unsigned) item->height, (unsigned) item->fragmentCount);
             opaque = false;
         }
@@ -3330,7 +3330,7 @@ bool N3DSRenderer_isTPAGOpaque(Renderer* base, int32_t tpagIndex) {
         opaque = N3DSRenderer_pageRectOpaque(page, item->x, item->y, item->width, item->height);
     }
     known[tpagIndex] = opaque ? 1 : -1;
-    logInfo("N3DS: image %ld is %s\n", (long) tpagIndex, opaque ? "opaque" : "not opaque");
+    logStat("N3DS: image %ld is %s\n", (long) tpagIndex, opaque ? "opaque" : "not opaque");
     return opaque;
 }
 
@@ -3887,7 +3887,7 @@ void N3DSRenderer_prewarmRoom(Renderer* base, Runner* runner) {
                 uint8_t v = hintRow[hintByte];
                 while (v != 0) { known += v & 1u; v >>= 1; }
             }
-            logInfo("N3DS: page hints: %lu pages known for this room\n", (unsigned long) known);
+            logStat("N3DS: page hints: %lu pages known for this room\n", (unsigned long) known);
         }
     }
     renderer->lastPrewarmedRoom = room;
@@ -6256,7 +6256,7 @@ static int32_t N3DSRenderer_createSurface(Renderer* base, int32_t width, int32_t
 #ifdef N3DS_FRAME_PROFILER
     createLogs = 0;
 #endif
-    if (createLogs++ < 16u) logInfo("N3DS: surface %d created %dx%d (%s)\n", (int) id, (int) width, (int) height, surface->inVRAM ? "vram" : "linear");
+    if (createLogs++ < 16u) logStat("N3DS: surface %d created %dx%d (%s)\n", (int) id, (int) width, (int) height, surface->inVRAM ? "vram" : "linear");
     return id;
 }
 
@@ -6375,7 +6375,7 @@ static void N3DSRenderer_updateMapping(N3DSRenderer* renderer) {
 #ifdef N3DS_DIAG_PATTERN
     if (renderer->diagMappingLogs < 12u) {
         renderer->diagMappingLogs++;
-        logInfo("N3DS diag: map target=%d vp=%.0f,%.0f %.0fx%.0f x'=%.3fx+%.1f y'=%.3fy+%.1f m0=%.5f m5=%.5f m12=%.3f m13=%.3f\n",
+        logStat("N3DS diag: map target=%d vp=%.0f,%.0f %.0fx%.0f x'=%.3fx+%.1f y'=%.3fy+%.1f m0=%.5f m5=%.5f m12=%.3f m13=%.3f\n",
             (int) renderer->currentTargetSurface, renderer->vpX, renderer->vpY, renderer->vpW, renderer->vpH, ax, bx, ay, by, m[0], m[5], m[12], m[13]);
     }
 #endif
@@ -6689,7 +6689,7 @@ static void N3DSRenderer_endFrameEnd(Renderer* base) {
     N3DSSurface* app = N3DSRenderer_getSurface(renderer, runner->applicationSurfaceId);
 #ifdef N3DS_DIAG_PATTERN
     if (renderer->frameSequence % 120u == 2u) {
-        logInfo("N3DS diag: present using=%d autoDraw=%d appId=%d app=%p tex=%p %ux%u target=%p\n", (int) runner->usingAppSurface, (int) runner->appSurfaceAutoDraw,
+        logStat("N3DS diag: present using=%d autoDraw=%d appId=%d app=%p tex=%p %ux%u target=%p\n", (int) runner->usingAppSurface, (int) runner->appSurfaceAutoDraw,
             (int) runner->applicationSurfaceId, (void*) app, app ? app->texture.data : NULL, app ? app->texture.width : 0, app ? app->texture.height : 0, app ? (void*) app->target : NULL);
     }
 #endif
@@ -6875,7 +6875,7 @@ static void N3DSRenderer_drawSurface(Renderer* base, int32_t surfaceID, int32_t 
     N3DSSurface* surface = N3DSRenderer_getSurface(renderer, surfaceID);
 #ifdef N3DS_DIAG_PATTERN
     if (renderer->frameSequence % 120u == 2u) {
-        logInfo("N3DS diag: drawSurface id=%d exists=%d src=%d,%d %dx%d at %.1f,%.1f scale %.2f,%.2f col=%06lx a=%.2f target=%d vp=%.0f,%.0f %.0fx%.0f map x'=%.2fx+%.1f y'=%.2fy+%.1f\n",
+        logStat("N3DS diag: drawSurface id=%d exists=%d src=%d,%d %dx%d at %.1f,%.1f scale %.2f,%.2f col=%06lx a=%.2f target=%d vp=%.0f,%.0f %.0fx%.0f map x'=%.2fx+%.1f y'=%.2fy+%.1f\n",
             (int) surfaceID, surface != NULL, (int) srcLeft, (int) srcTop, (int) srcWidth, (int) srcHeight, x, y, xscale, yscale, (unsigned long) color, alpha,
             (int) renderer->currentTargetSurface, renderer->vpX, renderer->vpY, renderer->vpW, renderer->vpH, renderer->viewScaleX, renderer->portOffsetX, renderer->viewScaleY, renderer->portOffsetY);
     }
@@ -7722,7 +7722,7 @@ bool N3DSRenderer_drawCachedTileEntry(Renderer* base, int32_t tileEntryIndex, fl
 
 void N3DSRenderer_logDiag(Renderer* base) {
     N3DSRenderer* r = (N3DSRenderer*) base;
-    logInfo("N3DS diag: frame sprite=%lu part=%lu frag=%lu directHits=%lu texSwitch=%lu target=%d active=%d atlasPages=%lu resident=%lu\n",
+    logStat("N3DS diag: frame sprite=%lu part=%lu frag=%lu directHits=%lu texSwitch=%lu target=%d active=%d atlasPages=%lu resident=%lu\n",
         (unsigned long) r->frameSpriteDrawCalls, (unsigned long) r->frameSpritePartDrawCalls, (unsigned long) r->frameFragmentDraws,
         (unsigned long) r->frameDirectSpriteHits, (unsigned long) r->frameTextureSwitches, (int) r->currentTargetSurface, (int) r->activeSceneTarget,
         (unsigned long) r->atlasPageCount, (unsigned long) r->residentAtlasPageCount);

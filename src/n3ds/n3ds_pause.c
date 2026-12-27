@@ -1,4 +1,5 @@
 #include "n3ds_pause.h"
+#include "n3ds_prof.h"
 
 #include "n3ds_gml.h"
 #include "n3ds_input.h"
@@ -532,7 +533,7 @@ static void N3DSPause_watchSamus(void) {
         samus->x > (float) runner->currentRoom->width || samus->y > (float) runner->currentRoom->height;
     if (!missing) {
         if (gPause.samusMissingFrames > N3DS_SAMUS_MISSING_FRAMES) {
-            logInfo("Samus watch: back after %lu frames\n", (unsigned long) gPause.samusMissingFrames);
+            logStat("Samus watch: back after %lu frames\n", (unsigned long) gPause.samusMissingFrames);
         }
         gPause.samusMissingFrames = 0;
         return;
@@ -547,11 +548,11 @@ static void N3DSPause_watchSamus(void) {
     N3DSGml_getGlobal("transitionx", -1, &tx);
     N3DSGml_getGlobal("transitiony", -1, &ty);
     if (samus == NULL) {
-        logInfo("Samus watch: no oCharacter in %s (frame %d); targetroom %.0f transitiontype %.0f view %.0f,%.0f\n",
+        logStat("Samus watch: no oCharacter in %s (frame %d); targetroom %.0f transitiontype %.0f view %.0f,%.0f\n",
             runner->currentRoom->name, (int) runner->frameCount, target, transition, vx, vy);
         return;
     }
-    logInfo("Samus watch: %s at %.1f,%.1f active %d visible %d in %s (%dx%d, frame %d); view %.0f,%.0f; targetroom %.0f "
+    logStat("Samus watch: %s at %.1f,%.1f active %d visible %d in %s (%dx%d, frame %d); view %.0f,%.0f; targetroom %.0f "
             "transitiontype %.0f transition %.0f,%.0f objdeactivate %.0f\n",
         samus->x < 0.0f || samus->y < 0.0f ? "off the room" : "missing", samus->x, samus->y, (int) samus->active,
         (int) samus->visible, runner->currentRoom->name, (int) runner->currentRoom->width, (int) runner->currentRoom->height,
