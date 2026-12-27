@@ -2344,7 +2344,9 @@ void N3DSRenderer_setEarlyInViews(bool on) {
 static void N3DSRenderer_noteC2DDraws(N3DSRenderer* renderer, uint32_t drawCount) {
     if (renderer == NULL || drawCount == 0) return;
     renderer->pendingC2DDraws += drawCount;
-    if (gEarlyInViews && gFrameOpen) {
+    // Not in 3D: a frame split during the views makes the GPU drop a gradient rectangle now and then
+    // (rm_a0h08's lava glow flickered in the right eye, and in both as Samus landed).
+    if (gEarlyInViews && gFrameOpen && !N3DSRenderer_stereoEnabled()) {
         gEarlyDraws += drawCount;
         if (gEarlyDraws >= gEarlyNextAt && gEarlySplits < N3DS_EARLY_MAX_SPLITS) {
             gEarlyNextAt = gEarlyDraws + N3DS_EARLY_STEP_DRAWS;
