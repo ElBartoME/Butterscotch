@@ -50,6 +50,11 @@ void N3DSRenderer_importReadAhead(Renderer* renderer);
 // previous frame and the vblank); frameEnd submits it.
 void N3DSRenderer_frameGate(void);
 void N3DSRenderer_setPaceLate(bool on); // off: citro3d's own vblank sync (comparisons)
+// The GPU draws one frame while the next is prepared (on by default).
+void N3DSRenderer_setPipeline(bool on);
+bool N3DSRenderer_pipelined(void);
+void N3DSRenderer_gpuSync(void); // waits for the GPU and begins citro3d's frame, if the recording is open
+bool N3DSRenderer_gpuBegun(void); // citro3d's frame has begun: the GPU wait is behind this frame
 void N3DSRenderer_frameEnd(void);
 // Starts the GPU on the frame so far (it otherwise starts at the frame's end), so it draws while the CPU goes on.
 void N3DSRenderer_submitEarly(void);
@@ -78,6 +83,7 @@ void N3DSRenderer_stereoConfigure(bool enabled, int32_t farDepth, int32_t midDep
 bool N3DSRenderer_stereoEnabled(void);
 void N3DSRenderer_stereoSetEnabled(bool enabled);
 void N3DSRenderer_stereoSetSplit(bool on); // the split view (on by default)
+void N3DSRenderer_stereoSetList(bool on);  // the right eye from the drawing list (on by default)
 // The top screen's overlays (the pause screen's frozen frame, the FPS counter, ...) in 3D: draw them again between
 // these when begin says so. frozen: the frozen frame is shown.
 bool N3DSRenderer_beginRightEyeOverlay(Renderer* renderer, bool frozen);

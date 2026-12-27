@@ -71,7 +71,22 @@ endif()
 target_link_options(butterscotch PRIVATE -Wl,--wrap=C2D_DrawImage -Wl,--wrap=C2D_DrawRectangle
     -Wl,--wrap=C2D_DrawTriangle -Wl,--wrap=C2D_DrawLine -Wl,--wrap=C2D_DrawEllipse -Wl,--wrap=C2D_DrawText
     -Wl,--wrap=C2D_TargetClear -Wl,--wrap=C2D_SceneSize -Wl,--wrap=C3D_FrameDrawOn
-    -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_RenderTargetDelete -Wl,--wrap=C3D_AlphaBlend -Wl,--wrap=C3D_AlphaTest)
+    -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_RenderTargetDelete -Wl,--wrap=C3D_AlphaBlend -Wl,--wrap=C3D_AlphaTest
+    -Wl,--wrap=C2D_Flush -Wl,--wrap=C3D_SetScissor -Wl,--wrap=C3D_FrameSplit -Wl,--wrap=C3D_FrameEnd
+    -Wl,--wrap=C3D_FrameBufClear -Wl,--wrap=C3D_SyncDisplayTransfer -Wl,--wrap=C3D_SyncTextureCopy
+    -Wl,--wrap=C3D_SyncMemoryFill -Wl,--wrap=C3D_FrameBegin)
+
+# The vertex shader of the drawing layer (n3ds_gfx.c).
+find_program(N3DS_PICASSO picasso HINTS "${DEVKITPRO}/tools/bin" REQUIRED)
+set(_n3ds_shbin "${CMAKE_CURRENT_BINARY_DIR}/gfx.shbin")
+add_custom_command(OUTPUT "${_n3ds_shbin}"
+    COMMAND "${N3DS_PICASSO}" -o "${_n3ds_shbin}" "${CMAKE_SOURCE_DIR}/src/n3ds/shaders/gfx.v.pica"
+    DEPENDS "${CMAKE_SOURCE_DIR}/src/n3ds/shaders/gfx.v.pica"
+    VERBATIM)
+add_custom_target(n3ds_shbin DEPENDS "${_n3ds_shbin}")
+dkp_set_target_file(n3ds_shbin "${_n3ds_shbin}")
+dkp_add_embedded_binary_library(n3ds_shaders n3ds_shbin)
+target_link_libraries(butterscotch PRIVATE n3ds_shaders)
 option(N3DS_NO_TILE_CULL "Draw every room tile, no culling (debug)" OFF)
 if(N3DS_NO_TILE_CULL)
     target_compile_definitions(butterscotch PRIVATE N3DS_NO_TILE_CULL)

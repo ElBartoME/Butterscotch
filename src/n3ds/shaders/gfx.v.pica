@@ -1,0 +1,29 @@
+; 3DS renderer (n3ds_gfx.c): screen-space 2D vertices.
+.fvec projMtx[4]
+
+.constf k(0.0, 1.0, 0.5, 0.003921568393707275390625)
+
+.out oPosition  position
+.out oTexCoord0 texcoord0
+.out oColor     color
+
+.in iPosition v0
+.in iTexCoord v1
+.in iColor    v2
+
+.entry gfx_main
+.proc gfx_main
+	mov r0.xy, iPosition
+	mov r0.z, k.zzzz
+	mov r0.w, k.yyyy
+
+	dp4 oPosition.x, projMtx[0], r0
+	dp4 oPosition.y, projMtx[1], r0
+	dp4 oPosition.z, projMtx[2], r0
+	dp4 oPosition.w, projMtx[3], r0
+
+	mov oTexCoord0, iTexCoord
+	mul oColor, k.wwww, iColor
+
+	end
+.end

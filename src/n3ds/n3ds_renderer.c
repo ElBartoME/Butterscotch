@@ -1,4 +1,6 @@
+#include "n3ds_livemap.h"
 #include "n3ds_renderer.h"
+#include "n3ds_gfx.h"
 #include "n3ds_input.h"
 #include "n3ds_prof.h"
 #include "n3ds_platform_config.h"
@@ -565,6 +567,8 @@ typedef struct {
     // Stereoscopic 3D: horizontal offset (target pixels) added to what is drawn now (a far layer, for one eye), and the
     // top screen's right-eye target.
     float stereoShiftX;
+    // 3D from the drawing list: culling keeps this many target pixels more on each side (the eyes' shift).
+    float cullPad;
     C3D_RenderTarget* topTargetRight;
 } N3DSRenderer;
 
@@ -964,7 +968,8 @@ static bool N3DSRenderer_isScreenRectOffscreen(const N3DSRenderer* renderer, flo
     float targetW = 0.0f;
     float targetH = 0.0f;
     N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
-    return x >= targetW || y >= targetH || (x + w) <= 0.0f || (y + h) <= 0.0f;
+    float pad = renderer->cullPad;
+    return x >= targetW + pad || y >= targetH || (x + w) <= -pad || (y + h) <= 0.0f;
 }
 
 static bool N3DSRenderer_isScreenRotatedRectOffscreen(const N3DSRenderer* renderer, float x, float y, float w, float h, float angleDeg) {
@@ -990,8 +995,9 @@ static bool N3DSRenderer_isScreenRotatedRectOffscreen(const N3DSRenderer* render
     float targetW = 0.0f;
     float targetH = 0.0f;
     N3DSRenderer_getActiveTargetSize(renderer, &targetW, &targetH);
-    return (centerX - radius) >= targetW || (centerY - radius) >= targetH ||
-        (centerX + radius) <= 0.0f || (centerY + radius) <= 0.0f;
+    float pad = renderer->cullPad;
+    return (centerX - radius) >= targetW + pad || (centerY - radius) >= targetH ||
+        (centerX + radius) <= -pad || (centerY + radius) <= 0.0f;
 }
 
 static void N3DSRenderer_freeDirectTextureAsset(N3DSDirectTextureAsset* asset, N3DSRenderer* renderer) {
@@ -1468,6 +1474,9 @@ static bool N3DSRenderer_tryLoadPackedDirectTextureBlob(N3DSRenderer* renderer, 
     return true;
 }
 
+// Set around a C3D_TexDelete of a texture the GPU isn't reading: the delete doesn't wait for the GPU.
+static bool gTexIdle = false;
+
 static void N3DSRenderer_unloadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
     if (pageIndex >= renderer->atlasPageCount) return;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
@@ -1482,7 +1491,10 @@ static void N3DSRenderer_unloadPage(N3DSRenderer* renderer, uint32_t pageIndex) 
         Tex3DS_TextureFree(page->t3x);
         page->t3x = NULL;
     }
+    // Not drawn by this frame or the one before: the GPU, at most one frame behind, can't be reading it.
+    gTexIdle = page->lastUsedFrame + 2u <= renderer->frameSequence;
     C3D_TexDelete(&page->texture);
+    gTexIdle = false;
     memset(&page->texture, 0, sizeof(page->texture));
     page->ready = false;
     page->lastUsedStamp = 0;
@@ -1838,11 +1850,13 @@ static bool N3DSRenderer_loadIndexed8Page(N3DSRenderer* renderer, N3DSLoadedAtla
 //    (texture and target deletes, page loads) waits for the GPU first (N3DSRenderer_gpuBarrier).
 // citro3d's context (base.c: C3D_Context __C3D_Context) starts with its GX command queue (internal.h).
 extern gxCmdQueue_s __C3D_Context;
+static bool gGpuBegun;
 static bool gEarlyStarted = false;
 extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 
 void N3DSRenderer_gpuBarrier(void) {
-    if (gEarlyStarted) gxCmdQueueWait(&__C3D_Context, -1);
+    // Early: what was submitted of this frame. Before citro3d's frame has begun: the previous frame.
+    if (gEarlyStarted || !gGpuBegun) gxCmdQueueWait(&__C3D_Context, -1);
 }
 
 static bool N3DSRenderer_loadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
@@ -1850,8 +1864,6 @@ static bool N3DSRenderer_loadPage(N3DSRenderer* renderer, uint32_t pageIndex) {
     if (pageIndex >= renderer->atlasPageCount) return false;
     N3DSLoadedAtlasPage* page = &renderer->atlasPages[pageIndex];
     if (page->ready) return true;
-    N3DSRenderer_gpuBarrier(); // the page's memory may be one the GPU is still reading (an evicted page's)
-
     if (renderer->atlasVersion == N3DS_ATLAS_VERSION_RAW) {
         char assetPath[256];
         FILE* textureFile = N3DSRenderer_openAssetFile(renderer, "textures.bin", assetPath, sizeof(assetPath));
@@ -2332,6 +2344,7 @@ static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer) {
 #define N3DS_EARLY_FIRST_DRAWS 64u
 #define N3DS_EARLY_STEP_DRAWS 128u
 #define N3DS_EARLY_MAX_SPLITS 6u
+#define N3DS_EARLY_MIN_GPU_MS 9.0 // the last frame's GPU time from which the GPU starts early
 static bool gEarlyInViews;
 static uint32_t gEarlyDraws, gEarlyNextAt, gEarlySplits;
 static bool gFrameOpen;
@@ -3902,7 +3915,7 @@ void N3DSRenderer_prewarmRoom(Renderer* base, Runner* runner) {
 
 static C3D_RenderTarget* N3DSRenderer_createScreenTarget(gfxScreen_t screen, gfx3dSide_t side) {
     int height = screen == GFX_TOP ? GSP_SCREEN_HEIGHT_TOP : GSP_SCREEN_HEIGHT_BOTTOM;
-    C3D_RenderTarget* target = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, height, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+    C3D_RenderTarget* target = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, height, GPU_RB_RGBA8, -1) /* no depth buffers: VRAM */;
     if (target == NULL) return C2D_CreateScreenTarget(screen, side);
     C3D_RenderTargetSetOutput(target, screen, side,
         GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -4813,7 +4826,7 @@ static void N3DSRenderer_getVisibleRoomRect(N3DSRenderer* renderer, float* left,
     float oy = renderer->frameOffsetY + renderer->portOffsetY;
     float sx = renderer->viewScaleX != 0.0f ? renderer->viewScaleX : 1.0f;
     float sy = renderer->viewScaleY != 0.0f ? renderer->viewScaleY : 1.0f;
-    float lx0 = (float) renderer->viewX + (0.0f - ox) / sx, lx1 = (float) renderer->viewX + (targetW - ox) / sx;
+    float lx0 = (float) renderer->viewX + (-renderer->cullPad - ox) / sx, lx1 = (float) renderer->viewX + (targetW + renderer->cullPad - ox) / sx;
     float ly0 = (float) renderer->viewY + (0.0f - oy) / sy, ly1 = (float) renderer->viewY + (targetH - oy) / sy;
     *left = lx0 < lx1 ? lx0 : lx1;
     *right = lx0 < lx1 ? lx1 : lx0;
@@ -5617,15 +5630,8 @@ static void N3DSRenderer_fillTargetOpaque(N3DSRenderer* renderer, u32 rgba) {
 // waits instead: if the next draw is an image over the whole screen, untinted, with the normal blend and no alpha
 // test, that image is drawn with its destination factor zero (source * alpha + nothing), which is exactly what it
 // would have made over black, and the clear is dropped. Anything else draws the clear first.
-bool __real_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D_ImageTint* tint);
-bool __real_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3);
-bool __real_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth);
-bool __real_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float thickness, float depth);
 bool __real_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3);
 void __real_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, float z, float scaleX, float scaleY, ...);
-void __real_C2D_TargetClear(C3D_RenderTarget* target, u32 color);
-void __real_C2D_SceneSize(u32 width, u32 height, bool tilt);
-bool __real_C3D_FrameDrawOn(C3D_RenderTarget* target);
 
 static N3DSRenderer* gHookRenderer = NULL;
 static C3D_RenderTarget* gHookTarget = NULL;
@@ -5642,7 +5648,7 @@ static void N3DSHook_drawPendingClear(void) {
     C2D_Flush();
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
-    __real_C2D_DrawRectangle(0.0f, 0.0f, 0.5f, gHookTargetW, gHookTargetH, gPendingClearRgba, gPendingClearRgba,
+    N3DSGfx_drawRectangle(0.0f, 0.0f, 0.5f, gHookTargetW, gHookTargetH, gPendingClearRgba, gPendingClearRgba,
         gPendingClearRgba, gPendingClearRgba);
     C2D_Flush();
     if (renderer != NULL) {
@@ -5658,8 +5664,6 @@ static void N3DSHook_drawPendingClear(void) {
 // hooks (draws; C2D_TargetClear; the 3D layer's C3D_RenderTargetClear calls N3DSHook_forgetTarget), and a deleted
 // texture or target is forgotten, so the box can only be too big, never too small.
 // The blend and alpha test citro3d has now (set only through these, wrapped).
-void __real_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq, GPU_BLENDFACTOR srcClr, GPU_BLENDFACTOR dstClr, GPU_BLENDFACTOR srcAlpha, GPU_BLENDFACTOR dstAlpha);
-void __real_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref);
 static GPU_BLENDEQUATION gBlendEq = GPU_BLEND_ADD;
 static GPU_BLENDFACTOR gBlendSrc = GPU_SRC_ALPHA, gBlendDst = GPU_ONE_MINUS_SRC_ALPHA;
 static GPU_BLENDFACTOR gBlendSrcA = GPU_SRC_ALPHA, gBlendDstA = GPU_ONE_MINUS_SRC_ALPHA;
@@ -5671,12 +5675,12 @@ void __wrap_C3D_AlphaBlend(GPU_BLENDEQUATION colorEq, GPU_BLENDEQUATION alphaEq,
     gBlendDst = dstClr;
     gBlendSrcA = srcAlpha;
     gBlendDstA = dstAlpha;
-    __real_C3D_AlphaBlend(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
+    N3DSGfx_alphaBlend(colorEq, alphaEq, srcClr, dstClr, srcAlpha, dstAlpha);
 }
 
 void __wrap_C3D_AlphaTest(bool enable, GPU_TESTFUNC function, int ref) {
     gAlphaTestOn = enable && function != GPU_ALWAYS;
-    __real_C3D_AlphaTest(enable, function, ref);
+    N3DSGfx_alphaTest(enable, function, ref);
 }
 
 #define N3DS_DRAWN_MAX 32
@@ -5818,7 +5822,7 @@ static bool N3DSHook_drawDrawnPart(C2D_Image img, const C2D_DrawParams* params, 
     partParams.pos.h = (cy1 - cy0) * ky;
     partParams.center.x = partParams.center.y = 0.0f;
     N3DSHook_drewImage(&partParams);
-    *drawn = __real_C2D_DrawImage(partImage, &partParams, tint);
+    *drawn = N3DSGfx_drawImage(partImage, &partParams, tint);
     return true;
 }
 
@@ -5826,12 +5830,13 @@ void __real_C3D_TexDelete(C3D_Tex* tex);
 void __real_C3D_RenderTargetDelete(C3D_RenderTarget* target);
 
 void __wrap_C3D_TexDelete(C3D_Tex* tex) {
-    N3DSRenderer_gpuBarrier();
+    if (!gTexIdle) N3DSRenderer_gpuBarrier();
     if (tex != NULL) N3DSHook_forgetBuffer(tex->data);
     __real_C3D_TexDelete(tex);
 }
 
 void __wrap_C3D_RenderTargetDelete(C3D_RenderTarget* target) {
+    N3DSGfx_submit(); // the drawing list holds the pointer
     N3DSRenderer_gpuBarrier();
     N3DSHook_forgetTarget(target);
     __real_C3D_RenderTargetDelete(target);
@@ -5843,14 +5848,14 @@ void __wrap_C2D_SceneSize(u32 width, u32 height, bool tilt) {
 #ifdef N3DS_FRAME_PROFILER
     N3DSFill_onSceneSize(width, height, tilt);
 #endif
-    __real_C2D_SceneSize(width, height, tilt);
+    N3DSGfx_sceneSize(width, height, tilt);
 }
 
 bool __wrap_C3D_FrameDrawOn(C3D_RenderTarget* target) {
     // Still on the old target: its clear goes there before the switch.
     if (gPendingClearTarget != NULL && gPendingClearTarget != target) N3DSHook_drawPendingClear();
     gHookTarget = target;
-    bool ok = __real_C3D_FrameDrawOn(target);
+    bool ok = N3DSGfx_frameDrawOn(target);
     // A new target draws everywhere until told otherwise (N3DSHook_scissorToUsed).
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     return ok;
@@ -5894,7 +5899,7 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
             gDroppedClears++;
             C2D_Flush();
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, gBlendSrc, GPU_ZERO, gBlendSrcA, GPU_ZERO);
-            bool drawn = __real_C2D_DrawImage(img, params, tint);
+            bool drawn = N3DSGfx_drawImage(img, params, tint);
             C2D_Flush();
             renderer->appliedBlendKey = 0;
             N3DSRenderer_applyBlendState(renderer);
@@ -5903,7 +5908,7 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
         }
         N3DSHook_drawPendingClear();
     }
-    return __real_C2D_DrawImage(img, params, tint);
+    return N3DSGfx_drawImage(img, params, tint);
 }
 
 bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
@@ -5915,7 +5920,7 @@ bool __wrap_C2D_DrawRectangle(float x, float y, float z, float w, float h, u32 c
         N3DSHook_drew(true, x0, y0, x0 + fabsf(w), y0 + fabsf(h));
     }
     N3DSHook_drawPendingClear();
-    return __real_C2D_DrawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
+    return N3DSGfx_drawRectangle(x, y, z, w, h, clr0, clr1, clr2, clr3);
 }
 
 bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float x2, float y2, u32 clr2, float depth) {
@@ -5924,21 +5929,24 @@ bool __wrap_C2D_DrawTriangle(float x0, float y0, u32 clr0, float x1, float y1, u
 #endif
     N3DSHook_drew(true, fminf(x0, fminf(x1, x2)), fminf(y0, fminf(y1, y2)), fmaxf(x0, fmaxf(x1, x2)), fmaxf(y0, fmaxf(y1, y2)));
     N3DSHook_drawPendingClear();
-    return __real_C2D_DrawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
+    return N3DSGfx_drawTriangle(x0, y0, clr0, x1, y1, clr1, x2, y2, clr2, depth);
 }
 
 bool __wrap_C2D_DrawLine(float x0, float y0, u32 clr0, float x1, float y1, u32 clr1, float thickness, float depth) {
     float t = fabsf(thickness);
     N3DSHook_drew(true, fminf(x0, x1) - t, fminf(y0, y1) - t, fmaxf(x0, x1) + t, fmaxf(y0, y1) + t);
     N3DSHook_drawPendingClear();
-    return __real_C2D_DrawLine(x0, y0, clr0, x1, y1, clr1, thickness, depth);
+    return N3DSGfx_drawLine(x0, y0, clr0, x1, y1, clr1, thickness, depth);
 }
 
 bool __wrap_C2D_DrawEllipse(float x, float y, float z, float w, float h, u32 clr0, u32 clr1, u32 clr2, u32 clr3) {
     float ex0 = w < 0.0f ? x + w : x, ey0 = h < 0.0f ? y + h : y;
     N3DSHook_drew(true, ex0, ey0, ex0 + fabsf(w), ey0 + fabsf(h));
     N3DSHook_drawPendingClear();
-    return __real_C2D_DrawEllipse(x, y, z, w, h, clr0, clr1, clr2, clr3);
+    N3DSGfx_beginCitro2d();
+    bool drawn = __real_C2D_DrawEllipse(x, y, z, w, h, clr0, clr1, clr2, clr3);
+    N3DSGfx_endCitro2d();
+    return drawn;
 }
 
 void __wrap_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, float z, float scaleX, float scaleY, ...) {
@@ -5957,17 +5965,18 @@ void __wrap_C2D_DrawText(const C2D_Text* text, u32 flags, float x, float y, floa
     u32 color = (flags & C2D_WithColor) ? va_arg(va, u32) : 0u;
     float wrap = (flags & C2D_WordWrap) ? (float) va_arg(va, double) : 0.0f;
     va_end(va);
+    N3DSGfx_beginCitro2d();
     if ((flags & C2D_WithColor) && (flags & C2D_WordWrap)) __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY, color, wrap);
     else if (flags & C2D_WithColor) __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY, color);
     else if (flags & C2D_WordWrap) __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY, wrap);
     else __real_C2D_DrawText(text, flags, x, y, z, scaleX, scaleY);
+    N3DSGfx_endCitro2d();
 }
 
 void __wrap_C2D_TargetClear(C3D_RenderTarget* target, u32 color) {
     if (gPendingClearTarget == target) gPendingClearTarget = NULL; // cleared anyway
     else N3DSHook_drawPendingClear();
-    N3DSRenderer_beforeGxCommand();
-    __real_C2D_TargetClear(target, color);
+    N3DSGfx_targetClear(target, color);
     N3DSHook_targetCleared(target, (color >> 24) == 0u, color == 0u);
 }
 
@@ -6007,6 +6016,11 @@ static N3DSSurface* N3DSRenderer_getSurface(N3DSRenderer* renderer, int32_t surf
 // citro3d panics on C3D_RenderTargetDelete inside a frame, and GML frees surfaces from any event: targets and
 // textures are queued here and deleted between frames, two frames later (the GPU may still be reading them).
 static void N3DSRenderer_releaseSurfaceTexture(N3DSRenderer* renderer, N3DSSurface* surface) {
+    // In 3D the list needs the surface to say which right-eye copy goes with it: written out first.
+    if (N3DSGfx_mirroring() && N3DSGfx_references(surface->target, surface->texture.data)) {
+        N3DSRenderer_gpuSync();
+        N3DSGfx_submit();
+    }
     N3DSRenderer_flushC2DQueue(renderer);
     N3DSStereo_releaseRight(renderer, surface);
     if (surface->target == NULL && surface->texture.data == NULL) return;
@@ -6057,6 +6071,11 @@ void N3DSRenderer_collectGarbage(Renderer* base, bool all) {
 // that needs the room is queued behind the GPU's reads of them, which is safe because VRAM is only ever written by
 // the GPU. Their render targets go after the frame. Returns true when it freed anything.
 static bool N3DSRenderer_releaseDeferredNow(N3DSRenderer* renderer) {
+    // Draws not yet written out may use what is about to be freed.
+    if (N3DSGfx_pending()) {
+        N3DSRenderer_gpuSync();
+        N3DSGfx_submit();
+    }
     bool freed = false;
     for (ptrdiff_t i = 0; i < arrlen(renderer->deferredSurfaceFrees);) {
         N3DSDeferredSurfaceFree* pending = &renderer->deferredSurfaceFrees[i];
@@ -6089,6 +6108,11 @@ static bool N3DSRenderer_takePooledSurface(N3DSRenderer* renderer, N3DSSurface* 
 // mid-frame, where citro3d won't delete render targets: the pooled textures are idle (two frames old), so their
 // memory goes now and the targets after the frame.
 static void N3DSRenderer_drainSurfacePool(N3DSRenderer* renderer) {
+    // Draws not yet written out may use what is about to be freed.
+    if (N3DSGfx_pending()) {
+        N3DSRenderer_gpuSync();
+        N3DSGfx_submit();
+    }
     for (ptrdiff_t i = 0; i < arrlen(renderer->surfacePool); i++) {
         N3DSDeferredSurfaceFree* entry = &renderer->surfacePool[i];
         if (entry->texture.data != NULL) C3D_TexDelete(&entry->texture);
@@ -6499,6 +6523,7 @@ void N3DSRenderer_setHostScreenBottom(Renderer* base, bool bottom) {
 // Copies a screen's finished color buffer (w x h on screen) into a texture (allocated on first use).
 static bool N3DSRenderer_copyScreen(C3D_RenderTarget* target, uint32_t w, uint32_t h, C3D_Tex* tex, Tex3DS_SubTexture* subtex) {
     N3DSRenderer_frameGate(); // the previous frame must be finished (and not yet cleared)
+    N3DSRenderer_gpuSync();
     if (target == NULL || target->frameBuf.colorBuf == NULL) return false;
     if (tex->data == NULL && !C3D_TexInit(tex, N3DS_FROZEN_TEX_W, N3DS_FROZEN_TEX_H, GPU_RGBA8)) return false;
     const uint32_t fbW = target->frameBuf.width; // 240: the screens are rotated
@@ -6547,7 +6572,10 @@ bool N3DSRenderer_hasBottomSnapshot(Renderer* base) {
 // Frees the frozen frame (call at the start of a frame: the GPU is done with it).
 void N3DSRenderer_dropFrozenTop(Renderer* base) {
     N3DSRenderer* renderer = (N3DSRenderer*) base;
-    if (renderer->frozenTop.data != NULL) N3DSRenderer_frameGate(); // the GPU may still be drawing with it
+    if (renderer->frozenTop.data != NULL) {
+        N3DSRenderer_frameGate();
+        N3DSRenderer_gpuSync(); // the GPU may still be drawing with it
+    }
     renderer->frozenTopValid = false;
     if (renderer->frozenTop.data != NULL) C3D_TexDelete(&renderer->frozenTop);
     memset(&renderer->frozenTop, 0, sizeof(renderer->frozenTop));
@@ -7334,6 +7362,11 @@ static RendererVtable N3DSRenderer_vtable = {
 // it comes from (Samus is drawn to a surface in End Step, for one). The main loop opens it before drawing if no step
 // code did.
 static double gFrameWaitMs, gFrameGpuMs;
+// Whether the GPU starts early. citro3d times the GPU from C3D_FrameEnd, so only a frame that did not start early
+// gives the whole GPU time: after N3DS_EARLY_PROBE_FRAMES early ones, one is let run whole to measure again.
+#define N3DS_EARLY_PROBE_FRAMES 120u
+static bool gEarlyWorthIt, gLastFrameEarly;
+static uint32_t gEarlyFrames;
 // Pacing: one frame per tick of C3D_FrameRate, but a frame that is already late starts at once. (C3D_FRAME_SYNCDRAW
 // waits for the next tick after the call; the gate is reached after the step or inside it, so a frame that passed its
 // tick lost most of another one, and frameskip missed 30 fps with a quarter of its time to spare.)
@@ -7477,8 +7510,26 @@ void N3DSRenderer_setPaceLate(bool on) {
 
 static void N3DSGate_runDeferred(void); // n3ds_gate_vtable.inc
 
-void N3DSRenderer_frameGate(void) {
-    if (gFrameOpen) return;
+// Pipelined: the GPU draws one frame while the CPU prepares the next. The gate only opens the recording (the drawing
+// layer builds its list without the GPU); citro3d's frame, which waits for the previous one to be drawn, begins when
+// the list is written out at the end, or earlier if something needs the GPU idle (N3DSRenderer_gpuSync). Until then
+// the GPU may be reading the previous frame's textures: whatever frees or rewrites them waits (N3DSRenderer_gpuBarrier).
+static bool gPipeline = true; // cheats.ini pipeline
+
+void N3DSRenderer_setPipeline(bool on) {
+    gPipeline = on;
+}
+
+bool N3DSRenderer_pipelined(void) {
+    return gPipeline;
+}
+
+bool N3DSRenderer_gpuBegun(void) {
+    return gGpuBegun;
+}
+
+void N3DSRenderer_gpuSync(void) {
+    if (!gFrameOpen || gGpuBegun) return;
     N3DS_ZONE(N3DS_ZONE_FRAME_WAIT);
     u64 start = svcGetSystemTick();
     if (gPaceLate) {
@@ -7487,23 +7538,40 @@ void N3DSRenderer_frameGate(void) {
     } else {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     }
+    gGpuBegun = true;
     N3DSRenderer_installShownHook();
     N3DSRenderer_noteShown();
     gGateDoneTick = svcGetSystemTick();
     gFrameWaitMs = (double) (gGateDoneTick - start) * 1000.0 / (double) SYSCLOCK_ARM11;
+    N3DSLiveMap_captureDue(); // the GPU is idle and this frame isn't written to it yet
     gFrameGpuMs = C3D_GetDrawingTime();
+    if (!gLastFrameEarly) {
+        gEarlyWorthIt = gFrameGpuMs >= N3DS_EARLY_MIN_GPU_MS;
+        gEarlyFrames = 0;
+    } else if (++gEarlyFrames >= N3DS_EARLY_PROBE_FRAMES) {
+        gEarlyWorthIt = false;
+    }
+}
+
+void N3DSRenderer_frameGate(void) {
+    if (gFrameOpen) return;
     gFrameOpen = true;
     gEarlyDraws = 0;
     gEarlyNextAt = N3DS_EARLY_FIRST_DRAWS;
     gEarlySplits = 0;
+    if (!gPipeline) N3DSRenderer_gpuSync();
     N3DSStereo_frameOpened();
     N3DSGate_runDeferred();
 }
 
 void N3DSRenderer_submitEarly(void) {
-    if (!gFrameOpen) return;
+    // Not in 3D from the drawing list: the list is written out once, when the frame is complete.
+    if (!gGpuBegun || N3DSGfx_mirroring()) return;
+    // Only worth it when the GPU has a lot to do: started early, the CPU waits at the frame's end for that part to
+    // finish, where a short frame would have run during the next step. (Once started, it is kept up.)
+    if (!gEarlyStarted && !gEarlyWorthIt) return;
     N3DS_ZONE(N3DS_ZONE_SUBMIT);
-    C2D_Flush();
+    N3DSGfx_submit();
     GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
     // (Once running, the queue takes up what is added to it by itself.)
@@ -7512,12 +7580,17 @@ void N3DSRenderer_submitEarly(void) {
 }
 
 void N3DSRenderer_beforeGxCommand(void) {
+    // What was recorded goes first, and the GPU has to be done with the frame before.
+    N3DSRenderer_gpuSync();
+    if (gFrameOpen) N3DSGfx_submit();
     if (gEarlyStarted) N3DSRenderer_submitEarly();
 }
 
 void N3DSRenderer_frameEnd(void) {
     N3DSRenderer_frameGate();
+    N3DSRenderer_gpuSync();
     N3DSHook_drawPendingClear();
+    gLastFrameEarly = gEarlyStarted;
     if (gEarlyStarted) {
         C2D_Flush();
         {
@@ -7529,6 +7602,7 @@ void N3DSRenderer_frameEnd(void) {
     }
     C3D_FrameEnd(0);
     gFrameOpen = false;
+    gGpuBegun = false;
 }
 
 bool N3DSRenderer_frameIsOpen(void) {

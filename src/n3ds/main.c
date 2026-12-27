@@ -13,6 +13,7 @@
 #include "../input_recording.h"
 #include "../overlay_file_system.h"
 #include "n3ds_audio_system.h"
+#include "n3ds_gfx.h"
 #include "n3ds_cached_file_system.h"
 #include "n3ds_input.h"
 #include "n3ds_am2r.h"
@@ -22,6 +23,7 @@
 #include "n3ds_pause.h"
 #include "n3ds_platform_config.h"
 #include "n3ds_prof.h"
+#include "n3ds_gfx.h"
 #include "n3ds_renderer.h"
 #include "n3ds_screen.h"
 #include "n3ds_unimpl.h"
@@ -43,7 +45,7 @@
 #define N3DS_BOOT_LOG_LINE_CHARS 88
 #define N3DS_TOTAL_VRAM_BYTES (6u * 1024u * 1024u)
 // citro2d drops draws past this many objects per frame; AM2R rooms can draw a few thousand tiles.
-#define N3DS_C2D_MAX_OBJECTS 16384
+#define N3DS_C2D_MAX_OBJECTS 2048 // text only: the game's drawing is n3ds_gfx.c's
 #define N3DS_TOP_SCREEN_W 400
 #define N3DS_TOP_SCREEN_H 240
 #define N3DS_MIN_APP_MEMORY_BYTES (96u * 1024u * 1024u)
@@ -622,7 +624,9 @@ static void N3DS_judgeFrameskip(double frameMs, double stepMs, int32_t steps, do
         }
     } else {
         double oneStep = stepMs / (double) steps;
-        double single = drawMs + (oneStep > gpuMs ? oneStep : gpuMs);
+        // Pipelined, the CPU's whole frame runs beside the GPU's; else only the step does.
+        double single = N3DSRenderer_pipelined() ? (drawMs + oneStep > gpuMs ? drawMs + oneStep : gpuMs)
+                                                 : drawMs + (oneStep > gpuMs ? oneStep : gpuMs);
         calm = single < 14.5 ? calm + 1 : 0;
         if (calm >= 15) gSkipping = false;
     }
@@ -727,6 +731,7 @@ int main(int argc, char** argv) {
     bool citroReady = false;
     if (C3D_Init(0x80000) && C2D_Init(N3DS_C2D_MAX_OBJECTS)) {
         C2D_Prepare();
+        N3DSGfx_init();
         citroReady = true;
     } else {
         C2D_Fini();
@@ -1043,9 +1048,11 @@ int main(int argc, char** argv) {
             N3DSRenderer_frameGate();
         }
         N3DSHwtest_shotPoint();
-        double waitMs = N3DSRenderer_frameWaitMs();
-        double gpuMs = N3DSRenderer_frameGpuMs();
-        if (frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
+        // Pipelined, the wait for the GPU comes at the end of the drawing: both are read there.
+        bool piped = N3DSRenderer_pipelined();
+        double waitMs = piped ? 0.0 : N3DSRenderer_frameWaitMs();
+        double gpuMs = piped ? 0.0 : N3DSRenderer_frameGpuMs();
+        if (!piped && frameOpenedInStep) stepMs -= waitMs; // the wait happened inside the step: count it as wait
         {
             N3DS_ZONE(N3DS_ZONE_SUBMIT);
             N3DSRenderer_importReadAhead(renderer);
@@ -1142,6 +1149,7 @@ int main(int argc, char** argv) {
         N3DSRenderer_setStretchToScreen(renderer, stretch);
         N3DSRenderer_setFixedScale(renderer, fixedScale);
 
+        bool syncedEarly = piped && N3DSRenderer_gpuBegun();
         u64 drawStartTick = svcGetSystemTick();
         {
             N3DS_ZONE(N3DS_ZONE_FRAME_START);
@@ -1238,6 +1246,12 @@ int main(int argc, char** argv) {
         double fsFlushMs = N3DSProf_ms(svcGetSystemTick() - fsFlushStartTick);
         u64 frameEndTick = svcGetSystemTick();
         double drawMs = N3DSProf_ms(frameEndTick - drawStartTick);
+        if (piped) {
+            waitMs = N3DSRenderer_frameWaitMs();
+            gpuMs = N3DSRenderer_frameGpuMs();
+            if (!syncedEarly) drawMs -= waitMs;
+            else if (stepMs > waitMs) stepMs -= waitMs;
+        }
         double frameTimes[N3DS_FT_COUNT] = {
             [N3DS_FT_FRAME] = N3DSProf_ms(frameEndTick - frameStartTick),
             [N3DS_FT_STEP] = stepMs,
