@@ -2337,6 +2337,7 @@ static void N3DSRenderer_flushC2DQueue(N3DSRenderer* renderer) {
 #define N3DS_EARLY_FIRST_DRAWS 64u
 #define N3DS_EARLY_STEP_DRAWS 128u
 #define N3DS_EARLY_MAX_SPLITS 6u
+#define N3DS_EARLY_MIN_GPU_MS 9.0 // the last frame's GPU time from which the GPU starts early
 static bool gEarlyInViews;
 static uint32_t gEarlyDraws, gEarlyNextAt, gEarlySplits;
 static bool gFrameOpen;
@@ -7336,6 +7337,11 @@ static RendererVtable N3DSRenderer_vtable = {
 // it comes from (Samus is drawn to a surface in End Step, for one). The main loop opens it before drawing if no step
 // code did.
 static double gFrameWaitMs, gFrameGpuMs;
+// Whether the GPU starts early. citro3d times the GPU from C3D_FrameEnd, so only a frame that did not start early
+// gives the whole GPU time: after N3DS_EARLY_PROBE_FRAMES early ones, one is let run whole to measure again.
+#define N3DS_EARLY_PROBE_FRAMES 120u
+static bool gEarlyWorthIt, gLastFrameEarly;
+static uint32_t gEarlyFrames;
 // Pacing: one frame per tick of C3D_FrameRate, but a frame that is already late starts at once. (C3D_FRAME_SYNCDRAW
 // waits for the next tick after the call; the gate is reached after the step or inside it, so a frame that passed its
 // tick lost most of another one, and frameskip missed 30 fps with a quarter of its time to spare.)
@@ -7494,6 +7500,12 @@ void N3DSRenderer_frameGate(void) {
     gGateDoneTick = svcGetSystemTick();
     gFrameWaitMs = (double) (gGateDoneTick - start) * 1000.0 / (double) SYSCLOCK_ARM11;
     gFrameGpuMs = C3D_GetDrawingTime();
+    if (!gLastFrameEarly) {
+        gEarlyWorthIt = gFrameGpuMs >= N3DS_EARLY_MIN_GPU_MS;
+        gEarlyFrames = 0;
+    } else if (++gEarlyFrames >= N3DS_EARLY_PROBE_FRAMES) {
+        gEarlyWorthIt = false;
+    }
     gFrameOpen = true;
     gEarlyDraws = 0;
     gEarlyNextAt = N3DS_EARLY_FIRST_DRAWS;
@@ -7505,6 +7517,9 @@ void N3DSRenderer_frameGate(void) {
 void N3DSRenderer_submitEarly(void) {
     // Not in 3D from the drawing list: the list is written out once, when the frame is complete.
     if (!gFrameOpen || N3DSGfx_mirroring()) return;
+    // Only worth it when the GPU has a lot to do: started early, the CPU waits at the frame's end for that part to
+    // finish, where a short frame would have run during the next step. (Once started, it is kept up.)
+    if (!gEarlyStarted && !gEarlyWorthIt) return;
     N3DS_ZONE(N3DS_ZONE_SUBMIT);
     N3DSGfx_submit();
     GSPGPU_FlushDataCache((void*) __ctru_linear_heap, __ctru_linear_heap_size);
@@ -7522,6 +7537,7 @@ void N3DSRenderer_beforeGxCommand(void) {
 void N3DSRenderer_frameEnd(void) {
     N3DSRenderer_frameGate();
     N3DSHook_drawPendingClear();
+    gLastFrameEarly = gEarlyStarted;
     if (gEarlyStarted) {
         C2D_Flush();
         {
