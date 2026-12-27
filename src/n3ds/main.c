@@ -1058,26 +1058,26 @@ int main(int argc, char** argv) {
             // How the room just left ran, as a whole (the Perf line is per 5 s and mixes rooms).
             if (lastRoom != NULL && roomStats.frames > 0) {
                 double n = (double) roomStats.frames;
-                logInfo("Room perf: %s %lu frames, %.1f fps; avg step %.2f + wait %.2f + draw %.2f ms (frame %.2f), worst %.0f ms; "
+                logStat("Room perf: %s %lu frames, %.1f fps; avg step %.2f + wait %.2f + draw %.2f ms (frame %.2f), worst %.0f ms; "
                         "GPU drawing %.2f ms; avg %.0f GPU flushes, %.0f instances\n",
                     lastRoom->name, (unsigned long) roomStats.frames, n * 1000.0 / (roomStats.frameMs > 0.0 ? roomStats.frameMs : 1.0),
                     roomStats.stepMs / n, roomStats.waitMs / n, roomStats.drawMs / n, roomStats.frameMs / n, roomStats.worstMs,
                     roomStats.gpuMs / n, roomStats.flushes / n, roomStats.instances / n);
-                logInfo("Room tick: %s refreshes per frame: 1: %lu, 2: %lu, 3+: %lu; drawing span (from the gate to the end) under 12 ms: %lu, 12-14: %lu, 14-15.5: %lu, 15.5-16.7: %lu, over 16.7: %lu\n",
+                logStat("Room tick: %s refreshes per frame: 1: %lu, 2: %lu, 3+: %lu; drawing span (from the gate to the end) under 12 ms: %lu, 12-14: %lu, 14-15.5: %lu, 15.5-16.7: %lu, over 16.7: %lu\n",
                     lastRoom->name, (unsigned long) roomStats.tick[0], (unsigned long) roomStats.tick[1], (unsigned long) roomStats.tick[2],
                     (unsigned long) roomStats.span[0], (unsigned long) roomStats.span[1], (unsigned long) roomStats.span[2],
                     (unsigned long) roomStats.span[3], (unsigned long) roomStats.span[4]);
                 {
                     double mean = roomStats.intervalSum / n;
                     double var = roomStats.intervalSumSq / n - mean * mean;
-                    logInfo("Room pace: %s frame-to-frame under 15 ms: %lu, 15-18: %lu, 18-25: %lu, 25-40: %lu, over 40: %lu; mean %.2f ms, spread %.2f ms\n",
+                    logStat("Room pace: %s frame-to-frame under 15 ms: %lu, 15-18: %lu, 18-25: %lu, 25-40: %lu, over 40: %lu; mean %.2f ms, spread %.2f ms\n",
                         lastRoom->name, (unsigned long) roomStats.interval[0], (unsigned long) roomStats.interval[1], (unsigned long) roomStats.interval[2],
                         (unsigned long) roomStats.interval[3], (unsigned long) roomStats.interval[4], mean, var > 0.0 ? sqrt(var) : 0.0);
                 }
                 {
                     uint32_t shown[4], margin[4];
                     N3DSRenderer_takeShown(0, shown, margin);
-                    logInfo("Room shown: %s refreshes between shown frames: 0: %lu, 1: %lu, 2: %lu, 3+: %lu; GPU finished before the refresh that shows it by under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
+                    logStat("Room shown: %s refreshes between shown frames: 0: %lu, 1: %lu, 2: %lu, 3+: %lu; GPU finished before the refresh that shows it by under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
                         lastRoom->name, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
                         (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);
                 }
@@ -1095,8 +1095,8 @@ int main(int argc, char** argv) {
             N3DSAudio_prewarmRoom(runner->audioSystem, runner);
 #endif
             N3DSProf_end(N3DS_PROF_PREWARM, prewarmStart);
-            N3DS_logMemory("room start");
 #ifdef N3DS_FRAME_PROFILER
+            N3DS_logMemory("room start");
             N3DSRenderer_logVramState(renderer, "room start");
 #endif
         }
@@ -1289,7 +1289,7 @@ int main(int argc, char** argv) {
         u64 frameEndMs = osGetTime();
         if (roomChanged || (frameTimes[N3DS_FT_FRAME] > 25.0 && frameEndMs - lastSlowLogMs >= 500u)) {
             if (!roomChanged) lastSlowLogMs = frameEndMs;
-            logInfo("%s %d (%s): %.1f ms = step %.1f + wait %.1f + draw %.1f (room change %.1f, texture gc %.1f, file flush %.1f) + prewarm %.1f; io %.1f, tex %.1f, fs %.1f, audio %.1f; %lu instances, %lu GPU flushes\n",
+            logStat("%s %d (%s): %.1f ms = step %.1f + wait %.1f + draw %.1f (room change %.1f, texture gc %.1f, file flush %.1f) + prewarm %.1f; io %.1f, tex %.1f, fs %.1f, audio %.1f; %lu instances, %lu GPU flushes\n",
                 roomChanged ? "Room frame" : "Slow frame", (int) runner->frameCount,
                 runner->currentRoom != NULL ? runner->currentRoom->name : "-",
                 frameTimes[N3DS_FT_FRAME], stepMs, waitMs, drawMs, roomChangeMs, gcMs, fsFlushMs, frameTimes[N3DS_FT_PREWARM],
@@ -1321,7 +1321,7 @@ int main(int argc, char** argv) {
 #ifdef N3DS_ENABLE_AUDIO
             effects = N3DSAudio_effectsStarted(runner->audioSystem);
 #endif
-            logInfo("Perf: %.1f fps, step %.2f ms, draw %.2f ms, gpu/vblank wait %.2f ms (avg over %u frames, worst %.0f ms), room %s, heap used %lu KB, linear free %lu KB, sfx %lu\n",
+            logStat("Perf: %.1f fps, step %.2f ms, draw %.2f ms, gpu/vblank wait %.2f ms (avg over %u frames, worst %.0f ms), room %s, heap used %lu KB, linear free %lu KB, sfx %lu\n",
                 (double) statsFrames / seconds, statsStepMs / statsFrames, statsDrawMs / statsFrames, statsWaitMs / statsFrames, (unsigned) statsFrames, statsMaxFrameMs,
                 runner->currentRoom != NULL ? runner->currentRoom->name : "-",
                 (unsigned long) (mi.uordblks / 1024u), (unsigned long) (linearSpaceFree() / 1024u), (unsigned long) effects);
@@ -1330,7 +1330,7 @@ int main(int argc, char** argv) {
                 N3DSRenderer_takeShown(1, shown, margin);
                 uint32_t total = shown[0] + shown[1] + shown[2] + shown[3];
                 if (total > 0u)
-                    logInfo("Shown: %lu frames, refreshes between shown frames 0: %lu, 1: %lu, 2: %lu, 3+: %lu (uneven %.1f%%); GPU margin under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
+                    logStat("Shown: %lu frames, refreshes between shown frames 0: %lu, 1: %lu, 2: %lu, 3+: %lu (uneven %.1f%%); GPU margin under 0.5 ms: %lu, 0.5-1: %lu, 1-2: %lu, over 2: %lu\n",
                         (unsigned long) total, (unsigned long) shown[0], (unsigned long) shown[1], (unsigned long) shown[2], (unsigned long) shown[3],
                         100.0 * (double) (total - shown[1]) / (double) total,
                         (unsigned long) margin[0], (unsigned long) margin[1], (unsigned long) margin[2], (unsigned long) margin[3]);

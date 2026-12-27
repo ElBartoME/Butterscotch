@@ -1,4 +1,5 @@
 #include "n3ds_am2r.h"
+#include "n3ds_prof.h"
 #include "n3ds_am2r_native.h"
 
 #include "n3ds_gml.h"
@@ -1078,7 +1079,7 @@ static void N3DSAm2r_checkCoveredBackgrounds(void) {
     if (runner->currentRoomIndex != loggedRoom || why != loggedWhy) {
         loggedRoom = runner->currentRoomIndex;
         loggedWhy = why;
-        logInfo("Backgrounds: room backgrounds %s: %s (bg %.0f, tpag %ld, alpha %.2f, scale %.2f %.2f)\n",
+        logStat("Backgrounds: room backgrounds %s: %s (bg %.0f, tpag %ld, alpha %.2f, scale %.2f %.2f)\n",
             covered ? "left out" : "drawn", why, bgid, (long) tpag, alpha, xscale, yscale);
     }
     runner->backBackgroundsCovered = covered;

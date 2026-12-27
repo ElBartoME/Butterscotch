@@ -128,3 +128,11 @@ void N3DSFill_onTriangle(float x0, float y0, float x1, float y1, float x2, float
 #define N3DS_ZONE(zone) ((void) 0)
 #define N3DS_ZONE_COUNT_ONLY(zone) ((void) 0)
 #endif
+
+// Statistics and per-load diagnostics for log.txt: written by profiler builds only (a card write during play can cost
+// a frame). Warnings, errors and the start-up lines are logged in every build. The arguments are still compiled.
+#ifdef N3DS_FRAME_PROFILER
+#define logStat(...) logInfo(__VA_ARGS__)
+#else
+#define logStat(...) do { if (0) logInfo(__VA_ARGS__); } while (0)
+#endif
